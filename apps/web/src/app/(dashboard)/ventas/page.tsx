@@ -1,0 +1,124 @@
+import { cookies } from 'next/headers';
+import { createClient } from '@/lib/supabase/server';
+import {
+  getCustomers,
+  getDeliveryNotes,
+  getProducts,
+  type CustomerRow,
+  type DeliveryNoteRow,
+  type ProductRow,
+} from '@kora/db';
+import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
+import { requireAuthenticatedUser } from '@/lib/auth/session';
+import { resolveTenantContext } from '@/lib/tenant/context';
+import DeliveryNoteForm from './_components/DeliveryNoteForm';
+import VoidNoteForm from './_components/VoidNoteForm';
+
+type DeliveryNoteListRow = DeliveryNoteRow & {
+  customers: Pick<CustomerRow, 'id' | 'name' | 'document_id'> | null;
+};
+
+function formatMoney(value: number) {
+  return Number(value).toLocaleString('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+export default async function VentasPage() {
+  const cookieStore = await cookies();
+  const tenantId = cookieStore.get(TENANT_COOKIE_NAME)?.value;
+  const supabase = await createClient();
+
+  let defaultIva = 16;
+  let activeTenantId: string | undefined;
+  if (tenantId) {
+    try {
+      const user = await requireAuthenticatedUser(supabase);
+      const context = await resolveTenantContext(supabase, user, tenantId);
+      activeTenantId = context.tenant.id;
+      defaultIva = Number(context.tenant.default_iva);
+    } catch {
+      defaultIva = 16;
+    }
+  }
+
+  const [{ data: notes }, { data: products }, { data: customers }] = await Promise.all([
+    activeTenantId
+      ? getDeliveryNotes(supabase, activeTenantId, { limit: 40 })
+      : Promise.resolve({ data: [] as DeliveryNoteListRow[] }),
+    activeTenantId ? getProducts(supabase, activeTenantId) : Promise.resolve({ data: [] as ProductRow[] }),
+    activeTenantId ? getCustomers(supabase, activeTenantId) : Promise.resolve({ data: [] as CustomerRow[] }),
+  ]);
+
+  const deliveryNotes = (notes ?? []) as DeliveryNoteListRow[];
+
+  return (
+    <div className="space-y-8">
+      <div className="border-b border-slate-200 pb-4">
+        <h2 className="text-xl font-bold text-slate-900">Ventas y notas de entrega</h2>
+        <p className="mt-1 text-sm text-slate-500">
+          Las ventas se registran como notas de entrega. El correlativo, los pagos y el inventario los resuelve el servidor.
+        </p>
+      </div>
+
+      <DeliveryNoteForm
+        products={products ?? []}
+        customers={customers ?? []}
+        defaultIva={defaultIva}
+      />
+
+      <section className="space-y-3">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Historial</h3>
+        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+          {deliveryNotes.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                  <tr>
+                    <th className="px-4 py-3">Nota</th>
+                    <th className="px-4 py-3">Cliente</th>
+                    <th className="px-4 py-3">Estado</th>
+                    <th className="px-4 py-3 text-right">Total USD</th>
+                    <th className="px-4 py-3 text-right">Pagado</th>
+                    <th className="px-4 py-3">Anulación</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {deliveryNotes.map((note) => (
+                    <tr key={note.id}>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <div className="font-semibold text-slate-900">#{note.correlative_number}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {new Date(note.created_at).toLocaleString('es-VE', {
+                            dateStyle: 'short',
+                            timeStyle: 'short',
+                          })}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">{note.customers?.name ?? 'Ocasional'}</td>
+                      <td className="px-4 py-3 font-mono">{note.status}</td>
+                      <td className="px-4 py-3 text-right font-mono">${formatMoney(note.total_usd)}</td>
+                      <td className="px-4 py-3 text-right font-mono">${formatMoney(note.paid_usd)}</td>
+                      <td className="px-4 py-3">
+                        {note.status === 'voided' ? (
+                          <span className="text-slate-400">{note.void_reason || 'Anulada'}</span>
+                        ) : (
+                          <VoidNoteForm deliveryNoteId={note.id} />
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="p-8 text-center text-sm text-slate-500">
+              Aún no hay notas de entrega en esta empresa.
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
