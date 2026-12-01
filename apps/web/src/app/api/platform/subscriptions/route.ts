@@ -8,6 +8,7 @@ import {
 import { createClient } from '@/lib/supabase/server';
 import { requirePlatformAdmin } from '@/lib/permissions/authorize';
 import { BackendError, backendErrorResponse } from '@/lib/errors/backend-error';
+import { parseJsonBody } from '@/lib/http/parse-json';
 
 const subscriptionWriteSchema = z.object({
   mode: z.enum(['assign', 'replace']),
@@ -45,12 +46,12 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const body: unknown = await request.json();
-    const parsed = subscriptionWriteSchema.safeParse(body);
-    if (!parsed.success) throw new BackendError('VALIDATION_ERROR');
-
     const supabase = await createClient();
     await requirePlatformAdmin(supabase);
+
+    const body = await parseJsonBody(request);
+    const parsed = subscriptionWriteSchema.safeParse(body);
+    if (!parsed.success) throw new BackendError('VALIDATION_ERROR');
 
     const { data, error } =
       parsed.data.mode === 'assign'
@@ -67,12 +68,12 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
-    const body: unknown = await request.json();
-    const parsed = subscriptionStatusSchema.safeParse(body);
-    if (!parsed.success) throw new BackendError('VALIDATION_ERROR');
-
     const supabase = await createClient();
     await requirePlatformAdmin(supabase);
+
+    const body = await parseJsonBody(request);
+    const parsed = subscriptionStatusSchema.safeParse(body);
+    if (!parsed.success) throw new BackendError('VALIDATION_ERROR');
 
     const { data, error } = await setPlatformSubscriptionStatus(supabase, parsed.data);
     if (error) throw new BackendError('SUPABASE_ERROR', undefined, { cause: error });

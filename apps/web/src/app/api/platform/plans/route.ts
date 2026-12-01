@@ -8,6 +8,7 @@ import {
 import { createClient } from '@/lib/supabase/server';
 import { requirePlatformAdmin } from '@/lib/permissions/authorize';
 import { BackendError, backendErrorResponse } from '@/lib/errors/backend-error';
+import { parseJsonBody } from '@/lib/http/parse-json';
 
 const createPlanBodySchema = z.object({
   code: z
@@ -53,12 +54,12 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const body: unknown = await request.json();
-    const parsed = createPlanBodySchema.safeParse(body);
-    if (!parsed.success) throw new BackendError('VALIDATION_ERROR');
-
     const supabase = await createClient();
     await requirePlatformAdmin(supabase);
+
+    const body = await parseJsonBody(request);
+    const parsed = createPlanBodySchema.safeParse(body);
+    if (!parsed.success) throw new BackendError('VALIDATION_ERROR');
 
     const { data, error } = await createPlatformPlan(supabase, {
       code: parsed.data.code,

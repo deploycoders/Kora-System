@@ -15,6 +15,12 @@ export type TenantContext = {
   tenant: Tenant;
   membership: TenantMembershipWithTenant;
   subscription: TenantSubscription | null;
+  /**
+   * false cuando la suscripción está suspendida, cancelada, vencida o en mora.
+   * Solo es informativo para la interfaz: las restricciones reales se aplican en
+   * Server Actions (requireTenantRole) y en los RPC (assert_tenant_feature_access).
+   */
+  subscriptionActive: boolean;
   user: AuthenticatedUser;
   role: AppRole;
 };
@@ -27,7 +33,7 @@ const INACTIVE_SUBSCRIPTION_STATUSES = new Set([
   'past_due',
 ]);
 
-function isSubscriptionBlocked(subscription: TenantSubscription | null): boolean {
+export function isSubscriptionBlocked(subscription: TenantSubscription | null): boolean {
   if (!subscription) return false;
   if (INACTIVE_SUBSCRIPTION_STATUSES.has(subscription.status.toLowerCase())) {
     return true;
@@ -87,7 +93,8 @@ export async function resolveTenantContext(
   if (!membership.is_active) throw new BackendError('MEMBERSHIP_INACTIVE');
   if (!membership.tenants) throw new BackendError('TENANT_NOT_FOUND');
   if (!membership.tenants.is_active) throw new BackendError('TENANT_INACTIVE');
-  if (!options.allowInactiveSubscription && isSubscriptionBlocked(subscription)) {
+  const subscriptionBlocked = isSubscriptionBlocked(subscription ?? null);
+  if (!options.allowInactiveSubscription && subscriptionBlocked) {
     throw new BackendError('SUBSCRIPTION_INACTIVE');
   }
 
@@ -95,7 +102,31 @@ export async function resolveTenantContext(
     tenant: membership.tenants,
     membership,
     subscription: subscription ?? null,
+    subscriptionActive: !subscriptionBlocked,
     user,
     role: membership.role,
   };
+}
+
+/**
+ * Resuelve el contexto del tenant para navegación y selección de negocio
+ * (layout del dashboard, /api/select-tenant, selectTenantAction, /api/tenant-context).
+ *
+ * Una suscripción inactiva NO impide resolver ni seleccionar el negocio, para evitar
+ * bucles de redirección y permitir las operaciones correctivas autorizadas (cierre de
+ * caja, anulaciones y devoluciones). Se siguen exigiendo autenticación, membresía
+ * activa y tenants.is_active = true.
+ *
+ * Este contexto NO concede acceso comercial: las operaciones restringidas siguen
+ * usando requireTenantRole sin allowInactiveSubscription y los RPC validan la
+ * suscripción con assert_tenant_feature_access.
+ */
+export function resolveTenantNavigationContext(
+  client: AppSupabaseClient,
+  user: AuthenticatedUser,
+  requestedTenantId?: string | null
+): Promise<TenantContext> {
+  return resolveTenantContext(client, user, requestedTenantId, {
+    allowInactiveSubscription: true,
+  });
 }

@@ -10,7 +10,7 @@ import {
 } from '@kora/db';
 import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
 import { requireAuthenticatedUser } from '@/lib/auth/session';
-import { resolveTenantContext } from '@/lib/tenant/context';
+import { resolveTenantNavigationContext } from '@/lib/tenant/context';
 import DeliveryNoteForm from './_components/DeliveryNoteForm';
 import VoidNoteForm from './_components/VoidNoteForm';
 
@@ -32,23 +32,30 @@ export default async function VentasPage() {
 
   let defaultIva = 16;
   let activeTenantId: string | undefined;
+  let subscriptionActive = true;
   if (tenantId) {
     try {
       const user = await requireAuthenticatedUser(supabase);
-      const context = await resolveTenantContext(supabase, user, tenantId);
+      // DEF-01: con suscripción inactiva se mantiene visible el historial para las
+      // operaciones correctivas (anulación), que voidDeliveryNoteAction y el RPC
+      // void_delivery_note autorizan. La emisión de nuevas notas se oculta y sigue
+      // bloqueada en createDeliveryNoteAction y create_delivery_note.
+      const context = await resolveTenantNavigationContext(supabase, user, tenantId);
       activeTenantId = context.tenant.id;
+      subscriptionActive = context.subscriptionActive;
       defaultIva = Number(context.tenant.default_iva);
     } catch {
       defaultIva = 16;
     }
   }
 
+  const canSell = Boolean(activeTenantId) && subscriptionActive;
   const [{ data: notes }, { data: products }, { data: customers }] = await Promise.all([
     activeTenantId
       ? getDeliveryNotes(supabase, activeTenantId, { limit: 40 })
       : Promise.resolve({ data: [] as DeliveryNoteListRow[] }),
-    activeTenantId ? getProducts(supabase, activeTenantId) : Promise.resolve({ data: [] as ProductRow[] }),
-    activeTenantId ? getCustomers(supabase, activeTenantId) : Promise.resolve({ data: [] as CustomerRow[] }),
+    canSell && activeTenantId ? getProducts(supabase, activeTenantId) : Promise.resolve({ data: [] as ProductRow[] }),
+    canSell && activeTenantId ? getCustomers(supabase, activeTenantId) : Promise.resolve({ data: [] as CustomerRow[] }),
   ]);
 
   const deliveryNotes = (notes ?? []) as DeliveryNoteListRow[];
@@ -62,11 +69,17 @@ export default async function VentasPage() {
         </p>
       </div>
 
-      <DeliveryNoteForm
-        products={products ?? []}
-        customers={customers ?? []}
-        defaultIva={defaultIva}
-      />
+      {canSell || !activeTenantId ? (
+        <DeliveryNoteForm
+          products={products ?? []}
+          customers={customers ?? []}
+          defaultIva={defaultIva}
+        />
+      ) : (
+        <div className="rounded-lg border border-dashed border-amber-300 bg-amber-50 p-6 text-sm text-amber-900">
+          La emisión de nuevas notas de entrega no está disponible mientras la suscripción del negocio no esté activa.
+        </div>
+      )}
 
       <section className="space-y-3">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Historial</h3>

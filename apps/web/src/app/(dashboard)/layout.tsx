@@ -6,7 +6,8 @@ import { getLatestExchangeRates } from '@kora/db';
 import { logoutAction } from '@/app/actions/auth';
 import QuickRateCalculator from './_components/QuickRateCalculator';
 import { requireAuthenticatedUser, type AuthenticatedUser } from '@/lib/auth/session';
-import { resolveTenantContext, type TenantContext } from '@/lib/tenant/context';
+import { resolveTenantNavigationContext, type TenantContext } from '@/lib/tenant/context';
+import { tenantSelectionErrorPath } from '@/lib/tenant/selection';
 import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
 
 const navigationLinks = [
@@ -41,9 +42,14 @@ export default async function DashboardLayout({
 
   let context: TenantContext;
   try {
-    context = await resolveTenantContext(supabase, user, tenantId);
+    // DEF-01: el layout solo necesita el contexto de navegación. Una suscripción
+    // vencida o suspendida no debe expulsar al usuario (evita el ciclo con
+    // /select-tenant); las operaciones comerciales siguen restringidas en las
+    // Server Actions y los RPC.
+    context = await resolveTenantNavigationContext(supabase, user, tenantId);
   } catch {
-    redirect('/select-tenant');
+    // El parámetro de error desactiva la selección automática en /select-tenant.
+    redirect(tenantSelectionErrorPath('context'));
   }
 
   const [{ data: latestRates }] = await Promise.all([
@@ -151,6 +157,15 @@ export default async function DashboardLayout({
         {/* Contenido principal con padding adecuado */}
         <main className="flex-1 p-8 overflow-y-auto">
           <div className="max-w-6xl mx-auto">
+            {!context.subscriptionActive && (
+              <div
+                role="status"
+                className="mb-6 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
+              >
+                La suscripción de este negocio no está activa o ha vencido. Solo están disponibles
+                las operaciones correctivas autorizadas (cierre de caja, anulaciones y devoluciones).
+              </div>
+            )}
             {children}
           </div>
         </main>

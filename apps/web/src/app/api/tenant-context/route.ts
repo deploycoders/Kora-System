@@ -2,22 +2,24 @@ import { cookies } from 'next/headers';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { requireAuthenticatedUser } from '@/lib/auth/session';
-import { resolveTenantContext } from '@/lib/tenant/context';
+import { resolveTenantNavigationContext, type TenantContext } from '@/lib/tenant/context';
 import {
   backendErrorResponse,
   BackendError,
 } from '@/lib/errors/backend-error';
+import { parseJsonBody } from '@/lib/http/parse-json';
 import { TENANT_COOKIE_NAME, TENANT_COOKIE_OPTIONS } from '@/lib/tenant/cookie';
 
 const selectionSchema = z.object({ tenantId: z.string().uuid() });
 
-function contextResponse(context: Awaited<ReturnType<typeof resolveTenantContext>>) {
+function contextResponse(context: TenantContext) {
   return {
     id: context.tenant.id,
     name: context.tenant.name,
     rif: context.tenant.rif,
     role: context.role,
     membershipId: context.membership.id,
+    subscriptionActive: context.subscriptionActive,
     subscription: context.subscription
       ? {
           status: context.subscription.status,
@@ -36,7 +38,9 @@ export async function GET() {
     const user = await requireAuthenticatedUser(supabase);
     const cookieStore = await cookies();
     const selectedTenantId = cookieStore.get(TENANT_COOKIE_NAME)?.value;
-    const context = await resolveTenantContext(supabase, user, selectedTenantId);
+    // DEF-01: resolver el contexto de navegación aunque la suscripción haya vencido,
+    // manteniendo las exigencias de sesión, membresía activa y negocio activo.
+    const context = await resolveTenantNavigationContext(supabase, user, selectedTenantId);
 
     if (!selectedTenantId) {
       cookieStore.set(TENANT_COOKIE_NAME, context.tenant.id, TENANT_COOKIE_OPTIONS);
@@ -50,13 +54,14 @@ export async function GET() {
 
 export async function PUT(request: Request) {
   try {
-    const body: unknown = await request.json();
+    const supabase = await createClient();
+    const user = await requireAuthenticatedUser(supabase);
+
+    const body = await parseJsonBody(request);
     const parsed = selectionSchema.safeParse(body);
     if (!parsed.success) throw new BackendError('VALIDATION_ERROR');
 
-    const supabase = await createClient();
-    const user = await requireAuthenticatedUser(supabase);
-    const context = await resolveTenantContext(supabase, user, parsed.data.tenantId);
+    const context = await resolveTenantNavigationContext(supabase, user, parsed.data.tenantId);
     const cookieStore = await cookies();
     cookieStore.set(TENANT_COOKIE_NAME, context.tenant.id, TENANT_COOKIE_OPTIONS);
 

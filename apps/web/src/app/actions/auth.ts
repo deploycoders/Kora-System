@@ -3,8 +3,10 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
-import { getAvailableTenants, resolveTenantContext } from '@/lib/tenant/context';
+import { getAvailableTenants, resolveTenantNavigationContext } from '@/lib/tenant/context';
+import { tenantSelectionErrorPath } from '@/lib/tenant/selection';
 import { requireAuthenticatedUser } from '@/lib/auth/session';
+import { toBackendError } from '@/lib/errors/backend-error';
 import { isPlatformAdmin } from '@kora/db';
 import { TENANT_COOKIE_NAME, TENANT_COOKIE_OPTIONS } from '@/lib/tenant/cookie';
 
@@ -50,13 +52,30 @@ export async function selectTenantAction(tenantId: string) {
   }
 
   const supabase = await createClient();
-  const user = await requireAuthenticatedUser(supabase);
-  await resolveTenantContext(supabase, user, tenantId);
+  let selectedTenantId: string | null = null;
+  let destination = '/';
+  try {
+    const user = await requireAuthenticatedUser(supabase);
+    // La selección no depende del estado de la suscripción (DEF-01). Se siguen
+    // exigiendo sesión, membresía activa y negocio activo.
+    const context = await resolveTenantNavigationContext(supabase, user, tenantId);
+    selectedTenantId = context.tenant.id;
+  } catch (error) {
+    const backendError = toBackendError(error);
+    if (backendError.status >= 500) {
+      console.error('[tenant-selection] Could not validate selected tenant', error);
+    }
+    // El parámetro de error desactiva la selección automática y evita ciclos.
+    destination = backendError.status === 401 ? '/login' : tenantSelectionErrorPath('selection');
+  }
 
-  const cookieStore = await cookies();
-  cookieStore.set(TENANT_COOKIE_NAME, tenantId, TENANT_COOKIE_OPTIONS);
+  if (selectedTenantId) {
+    const cookieStore = await cookies();
+    cookieStore.set(TENANT_COOKIE_NAME, selectedTenantId, TENANT_COOKIE_OPTIONS);
+  }
 
-  redirect('/');
+  // redirect() lanza una excepción de control de Next.js: se invoca fuera del try.
+  redirect(destination);
 }
 
 export async function logoutAction() {

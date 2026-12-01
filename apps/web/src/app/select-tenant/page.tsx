@@ -6,8 +6,21 @@ import { requireAuthenticatedUser, type AuthenticatedUser } from '@/lib/auth/ses
 import { isPlatformAdmin, type TenantMembershipWithTenant } from '@kora/db';
 import { selectTenantAction, logoutAction } from '@/app/actions/auth';
 import AutoSelectForm from './_components/AutoSelectForm';
+import {
+  parseTenantSelectionError,
+  shouldAutoSelectTenant,
+  tenantSelectionErrorMessage,
+  TENANT_SELECTION_ERROR_PARAM,
+} from '@/lib/tenant/selection';
 
-export default async function SelectTenantPage() {
+export default async function SelectTenantPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const selectionError = parseTenantSelectionError(
+    (await searchParams)[TENANT_SELECTION_ERROR_PARAM]
+  );
   const supabase = await createClient();
   let user: AuthenticatedUser;
   try {
@@ -29,8 +42,17 @@ export default async function SelectTenantPage() {
   }
 
   // Un solo tenant activo: mostrar AutoSelectForm que hace POST a /api/select-tenant
-  // sin exponer el tenantId en la query string del navegador
-  if (!isGlobalAdmin && !membershipError && memberships.length === 1 && memberships[0]?.tenants) {
+  // sin exponer el tenantId en la query string del navegador. Se desactiva tras un
+  // fallo de selección o de contexto para evitar redirecciones circulares (DEF-01).
+  if (
+    shouldAutoSelectTenant({
+      isGlobalAdmin: Boolean(isGlobalAdmin),
+      membershipError,
+      membershipCount: memberships.length,
+      selectionError,
+    }) &&
+    memberships[0]?.tenants
+  ) {
     const { id, name } = memberships[0].tenants;
     return (
       <main className="flex min-h-screen items-center justify-center p-4">
@@ -59,6 +81,12 @@ export default async function SelectTenantPage() {
         {membershipError && (
           <div className="mt-4 rounded-md bg-red-50 p-3 text-sm text-red-700 border border-red-200">
             No fue posible consultar tus negocios. Intenta nuevamente.
+          </div>
+        )}
+
+        {selectionError && (
+          <div role="alert" className="mt-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900 border border-amber-200">
+            {tenantSelectionErrorMessage(selectionError)}
           </div>
         )}
 

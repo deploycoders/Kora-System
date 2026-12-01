@@ -10,9 +10,12 @@ export default function AutoSelectForm({
   tenantName: string;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
+  const submittedRef = useRef(false);
 
   useEffect(() => {
-    // Envío automático: invoca el Server Action sin exponer nada en la URL
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+    // Envío automático único: invoca /api/select-tenant por POST sin exponer nada en la URL
     formRef.current?.requestSubmit();
   }, []);
 
