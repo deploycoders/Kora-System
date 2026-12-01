@@ -2,6 +2,7 @@
 
 import { cookies } from 'next/headers';
 import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { requireTenantRole } from '@/lib/permissions/authorize';
 import { toBackendError } from '@/lib/errors/backend-error';
@@ -10,13 +11,14 @@ import { getOpenCashRegister, openCashRegister, closeCashRegister } from '@kora/
 
 export type CashRegisterActionState = { success?: boolean; sessionId?: string; error?: string };
 const CASH_REGISTER_ROLES = ['owner', 'admin', 'cajero'] as const;
+const uuidSchema = z.string().uuid();
 
-async function cashContext() {
+async function cashContext(options: { allowInactiveSubscription?: boolean } = {}) {
   const tenantId = (await cookies()).get(TENANT_COOKIE_NAME)?.value;
   if (!tenantId) return { error: 'No se encontró una empresa activa seleccionada' as const };
   const supabase = await createClient();
   try {
-    const context = await requireTenantRole(supabase, CASH_REGISTER_ROLES, tenantId);
+    const context = await requireTenantRole(supabase, CASH_REGISTER_ROLES, tenantId, options);
     return { supabase, tenantId: context.tenant.id };
   } catch (error) {
     const backendError = toBackendError(error);
@@ -88,14 +90,16 @@ export async function openCashRegisterAction(_previous: CashRegisterActionState 
 
 export async function closeCashRegisterAction(_previous: CashRegisterActionState | null, formData: FormData): Promise<CashRegisterActionState> {
   const sessionId = String(formData.get('session_id') ?? '').trim();
-  if (!sessionId) return { error: 'Falta la sesión de caja' };
+  if (!uuidSchema.safeParse(sessionId).success) return { error: 'Identificador de sesión de caja inválido' };
   const countedSummary = parseCountedSummary(formData);
   if ('error' in countedSummary) return { error: countedSummary.error };
   const closingRate = parseFiniteNumber(formData.get('closing_rate_bcv_usd'), 'La tasa de cierre BCV', Number.MIN_VALUE);
   if ('error' in closingRate) return { error: closingRate.error };
   const notes = String(formData.get('notes') ?? '').trim();
 
-  const context = await cashContext();
+  // El cierre de una caja abierta se permite aunque la suscripción esté vencida
+  // o suspendida, siempre que el tenant esté activo (coherente con close_cash_register).
+  const context = await cashContext({ allowInactiveSubscription: true });
   if ('error' in context) return { error: context.error };
   const { data, error } = await closeCashRegister(context.supabase, context.tenantId, {
     sessionId,

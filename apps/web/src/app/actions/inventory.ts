@@ -85,8 +85,8 @@ export async function createProductAction(
 
   const decimalsRaw = String(formData.get('quantity_decimals') ?? '0');
   const quantityDecimals = Number.parseInt(decimalsRaw, 10);
-  if (!Number.isInteger(quantityDecimals) || quantityDecimals < 0 || quantityDecimals > 6) {
-    return { error: 'Los decimales de cantidad deben estar entre 0 y 6' };
+  if (!Number.isInteger(quantityDecimals) || quantityDecimals < 0 || quantityDecimals > 4) {
+    return { error: 'Los decimales de cantidad deben estar entre 0 y 4' };
   }
 
   const resolved = await resolveInventoryContext();
@@ -139,8 +139,8 @@ export async function updateProductAction(
 
   const decimalsRaw = String(formData.get('quantity_decimals') ?? '0');
   const quantityDecimals = Number.parseInt(decimalsRaw, 10);
-  if (!Number.isInteger(quantityDecimals) || quantityDecimals < 0 || quantityDecimals > 6) {
-    return { error: 'Los decimales de cantidad deben estar entre 0 y 6' };
+  if (!Number.isInteger(quantityDecimals) || quantityDecimals < 0 || quantityDecimals > 4) {
+    return { error: 'Los decimales de cantidad deben estar entre 0 y 4' };
   }
 
   const resolved = await resolveInventoryContext();
@@ -171,10 +171,11 @@ export async function setProductActiveAction(
   formData: FormData
 ): Promise<InventoryActionState> {
   const productId = String(formData.get('product_id') ?? '').trim();
-  const isActive = String(formData.get('is_active') ?? '') === 'true';
-  if (!productId) {
-    return { error: 'Falta el identificador del producto' };
+  const activeRaw = String(formData.get('is_active') ?? '');
+  if (!productId || !['true', 'false'].includes(activeRaw)) {
+    return { error: 'Identificador y estado válido del producto son obligatorios' };
   }
+  const isActive = activeRaw === 'true';
 
   const resolved = await resolveInventoryContext();
   if ('error' in resolved) return { error: resolved.error };
@@ -212,8 +213,18 @@ export async function registerInventoryMovementAction(
     return { error: 'El tipo de movimiento no es válido para registro manual' };
   }
 
-  const qty = parsePositiveNumber(formData.get('qty'), 'La cantidad');
-  if ('error' in qty) return { error: qty.error };
+  let qtyValue: number;
+  if (movementType === 'adjustment') {
+    const parsedQty = parseFloat(String(formData.get('qty') ?? ''));
+    if (!Number.isFinite(parsedQty) || parsedQty === 0) {
+      return { error: 'La cantidad del ajuste debe ser un número distinto de cero' };
+    }
+    qtyValue = parsedQty;
+  } else {
+    const qty = parsePositiveNumber(formData.get('qty'), 'La cantidad');
+    if ('error' in qty) return { error: qty.error };
+    qtyValue = qty.value;
+  }
 
   const unitCostRaw = String(formData.get('unit_cost_usd') ?? '').trim();
   let unitCostUsd: number | null = null;
@@ -229,7 +240,7 @@ export async function registerInventoryMovementAction(
   const { error } = await registerInventoryMovement(resolved.supabase, resolved.tenantId, {
     productId,
     movementType,
-    qty: qty.value,
+    qty: qtyValue,
     notes,
     supplierId,
     unitCostUsd,

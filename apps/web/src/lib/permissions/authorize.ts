@@ -5,22 +5,28 @@ import {
 } from '@kora/db';
 import { requireAuthenticatedUser, type AuthenticatedUser } from '@/lib/auth/session';
 import { BackendError } from '@/lib/errors/backend-error';
-import { resolveTenantContext, type TenantContext } from '@/lib/tenant/context';
+import {
+  resolveTenantContext,
+  type TenantContext,
+  type TenantContextOptions,
+} from '@/lib/tenant/context';
 
 export async function requireTenantMember(
   client: AppSupabaseClient,
-  tenantId?: string | null
+  tenantId?: string | null,
+  options?: TenantContextOptions
 ): Promise<TenantContext> {
   const user: AuthenticatedUser = await requireAuthenticatedUser(client);
-  return resolveTenantContext(client, user, tenantId);
+  return resolveTenantContext(client, user, tenantId, options);
 }
 
 export async function requireTenantRole(
   client: AppSupabaseClient,
   roles: readonly AppRole[],
-  tenantId?: string | null
+  tenantId?: string | null,
+  options?: TenantContextOptions
 ): Promise<TenantContext> {
-  const context = await requireTenantMember(client, tenantId);
+  const context = await requireTenantMember(client, tenantId, options);
   if (!roles.includes(context.role)) {
     throw new BackendError('FORBIDDEN');
   }

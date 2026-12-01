@@ -2,14 +2,20 @@
 
 import { cookies } from 'next/headers';
 import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import {
   createDeliveryNote,
   registerDeliveryNoteRefund,
+  SQL_PAYMENT_CURRENCIES,
+  SQL_PAYMENT_METHOD_CURRENCY,
+  SQL_PAYMENT_METHODS,
   voidDeliveryNote,
+  type AppRole,
   type DeliveryNoteItemInput,
   type DeliveryNotePaymentInput,
-  type PaymentMethod,
+  type SqlPaymentCurrency,
+  type SqlPaymentMethod,
 } from '@kora/db';
 import { requireTenantRole } from '@/lib/permissions/authorize';
 import { toBackendError } from '@/lib/errors/backend-error';
@@ -20,21 +26,22 @@ export type SalesActionState = {
   error?: string;
 };
 
-const SALES_ROLES = ['owner', 'admin', 'cajero'] as const;
+const CREATE_SALE_ROLES = ['owner', 'admin', 'cajero'] as const;
+const CORRECTIVE_SALE_ROLES = ['owner', 'admin'] as const;
+const uuidSchema = z.string().uuid();
 
-const PAYMENT_METHODS: readonly PaymentMethod[] = [
-  'CASH_USD',
-  'CASH_VES',
-  'PAGO_MOVIL',
-  'TRANSFER_VES',
-  'USDT_BINANCE',
-];
-
-function isPaymentMethod(value: string): value is PaymentMethod {
-  return (PAYMENT_METHODS as readonly string[]).includes(value);
+function isSqlPaymentMethod(value: string): value is SqlPaymentMethod {
+  return (SQL_PAYMENT_METHODS as readonly string[]).includes(value);
 }
 
-async function resolveSalesContext() {
+function isSqlPaymentCurrency(value: string): value is SqlPaymentCurrency {
+  return (SQL_PAYMENT_CURRENCIES as readonly string[]).includes(value);
+}
+
+async function resolveSalesContext(
+  roles: readonly AppRole[],
+  options: { allowInactiveSubscription?: boolean } = {}
+) {
   const cookieStore = await cookies();
   const tenantId = cookieStore.get(TENANT_COOKIE_NAME)?.value;
   if (!tenantId) {
@@ -43,7 +50,7 @@ async function resolveSalesContext() {
 
   const supabase = await createClient();
   try {
-    const context = await requireTenantRole(supabase, SALES_ROLES, tenantId);
+    const context = await requireTenantRole(supabase, roles, tenantId, options);
     return { supabase, tenantId: context.tenant.id };
   } catch (error) {
     const backendError = toBackendError(error);
@@ -104,11 +111,17 @@ export async function createDeliveryNoteAction(
 
   const payments: DeliveryNotePaymentInput[] = [];
   if (methodRaw || amountRaw) {
-    if (!isPaymentMethod(methodRaw)) {
-      return { error: 'El método de pago no es válido' };
+    if (!isSqlPaymentMethod(methodRaw)) {
+      return {
+        error:
+          'El método de pago no es válido. Usa cash_usd, cash_bs, pago_movil, transfer_bs o usdt.',
+      };
     }
-    if (!currency) {
-      return { error: 'La moneda del pago es obligatoria' };
+    if (!isSqlPaymentCurrency(currency)) {
+      return { error: 'La moneda del pago no es válida. Usa USD, BS o USDT.' };
+    }
+    if (SQL_PAYMENT_METHOD_CURRENCY[methodRaw] !== currency) {
+      return { error: 'La moneda no corresponde al método de pago seleccionado' };
     }
     const amount = parsePositiveNumber(amountRaw, 'El monto del pago');
     if ('error' in amount) return { error: amount.error };
@@ -123,6 +136,8 @@ export async function createDeliveryNoteAction(
       const rate = parsePositiveNumber(rateRaw, 'La tasa del pago');
       if ('error' in rate) return { error: rate.error };
       payment.exchangeRateUsed = rate.value;
+    } else if (currency === 'BS') {
+      return { error: 'La tasa del pago en BS es obligatoria y debe ser mayor a cero' };
     }
     payments.push(payment);
   }
@@ -131,13 +146,13 @@ export async function createDeliveryNoteAction(
   let ivaRate: number | undefined;
   if (ivaRaw) {
     const parsed = parseFloat(ivaRaw);
-    if (!Number.isFinite(parsed) || parsed < 0) {
-      return { error: 'La alícuota de IVA no es válida' };
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      return { error: 'La alícuota de IVA debe estar entre 0 y 100' };
     }
     ivaRate = parsed;
   }
 
-  const resolved = await resolveSalesContext();
+  const resolved = await resolveSalesContext(CREATE_SALE_ROLES);
   if ('error' in resolved) return { error: resolved.error };
 
   const { error } = await createDeliveryNote(resolved.supabase, resolved.tenantId, {
@@ -164,14 +179,16 @@ export async function voidDeliveryNoteAction(
 ): Promise<SalesActionState> {
   const deliveryNoteId = String(formData.get('delivery_note_id') ?? '').trim();
   const voidReason = String(formData.get('void_reason') ?? '').trim();
-  if (!deliveryNoteId) {
-    return { error: 'Falta la nota de entrega' };
+  if (!uuidSchema.safeParse(deliveryNoteId).success) {
+    return { error: 'Identificador de nota de entrega inválido' };
   }
-  if (!voidReason) {
-    return { error: 'Debes indicar el motivo de anulación' };
+  if (voidReason.length < 3) {
+    return { error: 'Debes indicar un motivo de anulación válido (mínimo 3 caracteres)' };
   }
 
-  const resolved = await resolveSalesContext();
+  const resolved = await resolveSalesContext(CORRECTIVE_SALE_ROLES, {
+    allowInactiveSubscription: true,
+  });
   if ('error' in resolved) return { error: resolved.error };
 
   const { error } = await voidDeliveryNote(resolved.supabase, deliveryNoteId, voidReason);
@@ -194,14 +211,23 @@ export async function registerDeliveryNoteRefundAction(
   const methodRaw = String(formData.get('method') ?? '').trim();
   const currency = String(formData.get('currency') ?? '').trim().toUpperCase();
 
-  if (!deliveryNoteId || !reason) {
-    return { error: 'La nota y el motivo del reembolso son obligatorios' };
+  if (!uuidSchema.safeParse(deliveryNoteId).success) {
+    return { error: 'Identificador de nota de entrega inválido' };
   }
-  if (!isPaymentMethod(methodRaw)) {
-    return { error: 'El método de reembolso no es válido' };
+  if (reason.length < 3) {
+    return { error: 'Debes indicar un motivo de devolución válido (mínimo 3 caracteres)' };
   }
-  if (!currency) {
-    return { error: 'La moneda del reembolso es obligatoria' };
+  if (!isSqlPaymentMethod(methodRaw)) {
+    return {
+      error:
+        'El método de devolución no es válido. Usa cash_usd, cash_bs, pago_movil, transfer_bs o usdt.',
+    };
+  }
+  if (!isSqlPaymentCurrency(currency)) {
+    return { error: 'La moneda de devolución no es válida. Usa USD, BS o USDT.' };
+  }
+  if (SQL_PAYMENT_METHOD_CURRENCY[methodRaw] !== currency) {
+    return { error: 'La moneda no corresponde al método de devolución seleccionado' };
   }
 
   const amount = parsePositiveNumber(formData.get('amount_original'), 'El monto');
@@ -210,7 +236,9 @@ export async function registerDeliveryNoteRefundAction(
   const rate = parsePositiveNumber(formData.get('exchange_rate_used'), 'La tasa');
   if ('error' in rate) return { error: rate.error };
 
-  const resolved = await resolveSalesContext();
+  const resolved = await resolveSalesContext(CORRECTIVE_SALE_ROLES, {
+    allowInactiveSubscription: true,
+  });
   if ('error' in resolved) return { error: resolved.error };
 
   const { error } = await registerDeliveryNoteRefund(resolved.supabase, resolved.tenantId, {

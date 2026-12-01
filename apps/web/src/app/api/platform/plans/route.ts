@@ -10,7 +10,13 @@ import { requirePlatformAdmin } from '@/lib/permissions/authorize';
 import { BackendError, backendErrorResponse } from '@/lib/errors/backend-error';
 
 const createPlanBodySchema = z.object({
-  code: z.string().trim().min(2).max(40),
+  code: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .min(2)
+    .max(40)
+    .regex(/^[a-z0-9][a-z0-9_-]*$/),
   name: z.string().trim().min(2).max(120),
   description: z.string().trim().min(1).max(500),
   maxUsers: z.number().int().min(1).max(10000),

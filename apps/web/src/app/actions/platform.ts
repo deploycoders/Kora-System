@@ -26,9 +26,22 @@ export type PlatformActionState = {
 };
 
 const uuidSchema = z.string().uuid();
+const billingPeriodSchema = z.enum(['monthly', 'quarterly', 'semiannual', 'annual']);
+const billingCurrencySchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z0-9]{3,10}$/);
+const subscriptionStatusValueSchema = z.enum(['active', 'suspended', 'cancelled']);
 
 const createPlanSchema = z.object({
-  code: z.string().trim().min(2).max(40),
+  code: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .min(2)
+    .max(40)
+    .regex(/^[a-z0-9][a-z0-9_-]*$/),
   name: z.string().trim().min(2).max(120),
   description: z.string().trim().min(1).max(500),
   maxUsers: z.coerce.number().int().min(1).max(10000),
@@ -43,14 +56,14 @@ const updatePlanSchema = z.object({
 
 const createBillingOptionSchema = z.object({
   planId: uuidSchema,
-  billingPeriod: z.string().trim().min(2).max(40),
-  currencyCode: z.string().trim().min(2).max(16).toUpperCase(),
+  billingPeriod: billingPeriodSchema,
+  currencyCode: billingCurrencySchema,
   priceAmount: z.coerce.number().finite().nonnegative(),
 });
 
 const updateBillingOptionSchema = z.object({
   optionId: uuidSchema,
-  currencyCode: z.string().trim().min(2).max(16).toUpperCase(),
+  currencyCode: billingCurrencySchema,
   priceAmount: z.coerce.number().finite().nonnegative(),
 });
 
@@ -73,7 +86,7 @@ const assignOrReplaceSubscriptionSchema = z.object({
 
 const setSubscriptionStatusSchema = z.object({
   tenantId: uuidSchema,
-  newStatus: z.string().trim().min(2).max(40),
+  newStatus: subscriptionStatusValueSchema,
   reason: z.string().trim().max(500).optional(),
 });
 

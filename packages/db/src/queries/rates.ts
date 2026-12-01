@@ -1,4 +1,4 @@
-import type { Database } from '../types/database';
+import type { Database, SqlExchangeRateCode } from '../types/database';
 import type { AppSupabaseClient } from '../client/server';
 
 export type ExchangeRateRow = Database['public']['Tables']['exchange_rates']['Row'];
@@ -56,7 +56,7 @@ export async function getExchangeRatesHistory(
 export async function registerExchangeRate(
   client: AppSupabaseClient,
   tenantId: string,
-  currencyCode: string,
+  currencyCode: SqlExchangeRateCode,
   rateValue: number,
   sourceNote?: string
 ) {

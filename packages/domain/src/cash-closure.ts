@@ -24,8 +24,9 @@ export function calculateCashClosure(balances: MethodBalanceItem[]): ArqueoResul
 
   for (const item of balances) {
     const rate = item.rateToUsd > 0 ? item.rateToUsd : 1;
-    const declaredInUsd = item.currency === 'USD' ? item.declaredAmount : item.declaredAmount / rate;
-    const expectedInUsd = item.currency === 'USD' ? item.expectedAmount : item.expectedAmount / rate;
+    const isUsdEquivalent = item.currency === 'USD' || item.currency === 'USDT';
+    const declaredInUsd = isUsdEquivalent ? item.declaredAmount : item.declaredAmount / rate;
+    const expectedInUsd = isUsdEquivalent ? item.expectedAmount : item.expectedAmount / rate;
 
     totalDeclaredUsd += declaredInUsd;
     totalExpectedUsd += expectedInUsd;

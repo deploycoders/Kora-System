@@ -3,25 +3,36 @@
 import { cookies } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { createClient } from '@/lib/supabase/server';
-import { registerExchangeRate } from '@kora/db';
-import { requireTenantMember } from '@/lib/permissions/authorize';
+import {
+  registerExchangeRate,
+  SQL_EXCHANGE_RATE_CODES,
+  type SqlExchangeRateCode,
+} from '@kora/db';
+import { requireTenantRole } from '@/lib/permissions/authorize';
 import { toBackendError } from '@/lib/errors/backend-error';
+import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
 
 export type CreateRateState = {
   success?: boolean;
   error?: string;
 };
 
+const RATE_WRITE_ROLES = ['owner', 'admin', 'cajero'] as const;
+
+function isSqlExchangeRateCode(value: string): value is SqlExchangeRateCode {
+  return (SQL_EXCHANGE_RATE_CODES as readonly string[]).includes(value);
+}
+
 export async function createExchangeRateAction(
   _prevState: CreateRateState | null,
   formData: FormData
 ): Promise<CreateRateState> {
-  const currencyCode = (formData.get('currency_code') as string)?.trim().toUpperCase();
-  const rateValueRaw = formData.get('rate_value') as string;
-  const sourceNote = (formData.get('source_note') as string)?.trim() || null;
+  const currencyCode = String(formData.get('currency_code') ?? '').trim().toLowerCase();
+  const rateValueRaw = String(formData.get('rate_value') ?? '');
+  const sourceNote = String(formData.get('source_note') ?? '').trim() || null;
 
-  if (!currencyCode) {
-    return { error: 'Debes seleccionar o especificar la moneda' };
+  if (!isSqlExchangeRateCode(currencyCode)) {
+    return { error: 'Código de moneda no permitido. Usa bcv_usd, euro o usdt.' };
   }
 
   const rateValue = parseFloat(rateValueRaw);
@@ -30,7 +41,7 @@ export async function createExchangeRateAction(
   }
 
   const cookieStore = await cookies();
-  const tenantId = cookieStore.get('kora_tenant_id')?.value;
+  const tenantId = cookieStore.get(TENANT_COOKIE_NAME)?.value;
   if (!tenantId) {
     return { error: 'No se encontró una empresa activa seleccionada' };
   }
@@ -38,7 +49,7 @@ export async function createExchangeRateAction(
   const supabase = await createClient();
   let context;
   try {
-    context = await requireTenantMember(supabase, tenantId);
+    context = await requireTenantRole(supabase, RATE_WRITE_ROLES, tenantId);
   } catch (error) {
     const backendError = toBackendError(error);
     if (backendError.status >= 500) {

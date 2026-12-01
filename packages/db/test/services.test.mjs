@@ -39,7 +39,6 @@ import {
 import {
   isPlatformAdmin,
   getTenantCurrentSubscription,
-  getTenantEffectiveEntitlements,
   checkTenantFeature,
 } from '../src/queries/tenants.ts';
 import {
@@ -123,14 +122,14 @@ test('inventory movement writes use register_inventory_movement RPC', async () =
 
 test('exchange rate registration calls its RPC with the generated PostgreSQL arguments', async () => {
   const client = createMockClient();
-  await registerExchangeRate(client, 'tenant-1', 'USD', 42.5, 'manual');
+  await registerExchangeRate(client, 'tenant-1', 'bcv_usd', 42.5, 'manual');
 
   assert.deepEqual(client.calls, [{
     kind: 'rpc',
     name: 'register_exchange_rate',
     args: {
       p_tenant_id: 'tenant-1',
-      p_currency_code: 'USD',
+      p_currency_code: 'bcv_usd',
       p_rate_value: 42.5,
       p_source_note: 'manual',
     },
@@ -157,7 +156,7 @@ test('delivery note writes use only the existing business RPCs', async () => {
   await voidDeliveryNote(client, 'note-1', 'duplicate');
   await registerDeliveryNoteRefund(client, 'tenant-1', {
     deliveryNoteId: 'note-1', amountOriginal: 5, currency: 'USD',
-    method: 'CASH_USD', exchangeRateUsed: 1, reason: 'return',
+    method: 'cash_usd', exchangeRateUsed: 1, reason: 'return',
   });
 
   assert.deepEqual(client.calls.filter((call) => call.kind === 'rpc').map(({ name }) => name), [
@@ -337,12 +336,10 @@ test('platform admin and tenant subscription helpers invoke exact contracts', as
   const client = createMockClient({ rpcResult: { data: true, error: null } });
   await isPlatformAdmin(client);
   await getTenantCurrentSubscription(client, 'tenant-1');
-  await getTenantEffectiveEntitlements(client, 'tenant-1');
   await checkTenantFeature(client, 'tenant-1', 'pos');
 
   assert.deepEqual(client.calls.filter((call) => call.kind === 'rpc'), [
     { kind: 'rpc', name: 'is_platform_admin', args: undefined },
-    { kind: 'rpc', name: '_get_tenant_effective_entitlements', args: { p_tenant_id: 'tenant-1' } },
     { kind: 'rpc', name: 'tenant_has_feature', args: { p_tenant_id: 'tenant-1', p_feature_key: 'pos' } },
   ]);
   assert.deepEqual(client.calls.filter((call) => call.kind === 'from').map(({ table }) => table), [

@@ -47,10 +47,21 @@ export async function getAvailableTenants(
   return (data ?? []).filter((membership) => membership.tenants?.is_active === true);
 }
 
+export type TenantContextOptions = {
+  /**
+   * Permite resolver el contexto aunque la suscripción esté vencida o suspendida.
+   * Reservado exclusivamente para operaciones correctivas y cierre de caja
+   * (close_cash_register, void_delivery_note, register_delivery_note_refund),
+   * manteniendo siempre la exigencia de membresía activa y tenants.is_active = true.
+   */
+  allowInactiveSubscription?: boolean;
+};
+
 export async function resolveTenantContext(
   client: AppSupabaseClient,
   user: AuthenticatedUser,
-  requestedTenantId?: string | null
+  requestedTenantId?: string | null,
+  options: TenantContextOptions = {}
 ): Promise<TenantContext> {
   let tenantId = requestedTenantId?.trim();
 
@@ -76,7 +87,9 @@ export async function resolveTenantContext(
   if (!membership.is_active) throw new BackendError('MEMBERSHIP_INACTIVE');
   if (!membership.tenants) throw new BackendError('TENANT_NOT_FOUND');
   if (!membership.tenants.is_active) throw new BackendError('TENANT_INACTIVE');
-  if (isSubscriptionBlocked(subscription)) throw new BackendError('SUBSCRIPTION_INACTIVE');
+  if (!options.allowInactiveSubscription && isSubscriptionBlocked(subscription)) {
+    throw new BackendError('SUBSCRIPTION_INACTIVE');
+  }
 
   return {
     tenant: membership.tenants,

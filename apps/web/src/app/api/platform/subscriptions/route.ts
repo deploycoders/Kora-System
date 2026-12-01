@@ -19,7 +19,7 @@ const subscriptionWriteSchema = z.object({
 
 const subscriptionStatusSchema = z.object({
   tenantId: z.string().uuid(),
-  newStatus: z.string().trim().min(2).max(40),
+  newStatus: z.enum(['active', 'suspended', 'cancelled']),
   reason: z.string().trim().max(500).optional(),
 });
 

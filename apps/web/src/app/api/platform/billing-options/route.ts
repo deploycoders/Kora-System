@@ -6,8 +6,12 @@ import { BackendError, backendErrorResponse } from '@/lib/errors/backend-error';
 
 const createBillingOptionBodySchema = z.object({
   planId: z.string().uuid(),
-  billingPeriod: z.string().trim().min(2).max(40),
-  currencyCode: z.string().trim().min(2).max(16).toUpperCase(),
+  billingPeriod: z.enum(['monthly', 'quarterly', 'semiannual', 'annual']),
+  currencyCode: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z0-9]{3,10}$/),
   priceAmount: z.number().finite().nonnegative(),
 });
 

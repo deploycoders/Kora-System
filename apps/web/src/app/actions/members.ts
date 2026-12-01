@@ -13,6 +13,7 @@ import {
 } from '@kora/db';
 import { createClient } from '@/lib/supabase/server';
 import { requireTenantRole } from '@/lib/permissions/authorize';
+import { toBackendError } from '@/lib/errors/backend-error';
 import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
 
 export type MembersActionState = { success?: boolean; error?: string; data?: TenantMember[] };
@@ -29,8 +30,11 @@ async function resolveManagementContext() {
     const context = await requireTenantRole(supabase, MANAGERS, tenantId);
     return { supabase, tenantId: context.tenant.id, userId: context.user.id, role: context.role };
   } catch (error) {
-    if (error instanceof Error) return { error: error.message };
-    return { error: 'No se pudo validar el acceso al negocio' };
+    const backendError = toBackendError(error);
+    if (backendError.status >= 500) {
+      console.error('[members-action] Could not validate management context', error);
+    }
+    return { error: backendError.message };
   }
 }
 
@@ -86,7 +90,9 @@ export async function updateTenantMemberRoleAction(_previous: MembersActionState
   const result = await loadMembers(context);
   if ('error' in result) return { error: result.error };
   const target = result.members.find((member) => member.membership_id === membershipId);
-  if (!target || target.role === 'owner') return { error: 'No se puede modificar esa membresía' };
+  if (!target || target.role === 'owner' || target.user_id === context.userId) {
+    return { error: 'No se puede modificar esa membresía' };
+  }
   if (context.role === 'admin' && (target.role === 'admin' || !STAFF_ROLES.includes(newRole))) {
     return { error: 'No tienes permisos para modificar ese miembro' };
   }

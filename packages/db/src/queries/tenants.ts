@@ -4,8 +4,6 @@ import type { AppSupabaseClient } from '../client/server';
 export type Tenant = Database['public']['Tables']['tenants']['Row'];
 export type TenantMembership = Database['public']['Tables']['tenant_memberships']['Row'];
 export type TenantSubscription = Database['public']['Tables']['tenant_subscriptions']['Row'];
-export type TenantEntitlements =
-  Database['public']['Functions']['_get_tenant_effective_entitlements']['Returns'][number];
 
 export type TenantMembershipWithTenant = {
   id: string;
@@ -140,18 +138,6 @@ export async function getTenantCurrentSubscription(
     .eq('tenant_id', tenantId)
     .eq('is_current', true)
     .maybeSingle();
-}
-
-/**
- * Obtiene los entitlements efectivos (plan, límites y features) del tenant desde PostgreSQL
- */
-export async function getTenantEffectiveEntitlements(
-  client: AppSupabaseClient,
-  tenantId: string
-) {
-  return client.rpc('_get_tenant_effective_entitlements', {
-    p_tenant_id: tenantId,
-  });
 }
 
 /**

@@ -1,5 +1,5 @@
 import type { AppSupabaseClient } from '../client/server';
-import type { Database, Json, PaymentMethod } from '../types/database';
+import type { Database, Json, SqlPaymentCurrency, SqlPaymentMethod } from '../types/database';
 
 export type DeliveryNoteListOptions = {
   status?: string;
@@ -14,8 +14,8 @@ export type DeliveryNoteItemInput = {
 };
 
 export type DeliveryNotePaymentInput = {
-  method: PaymentMethod | string;
-  currency: string;
+  method: SqlPaymentMethod;
+  currency: SqlPaymentCurrency;
   amountOriginal: number;
   exchangeRateUsed?: number;
   referenceCode?: string | null;
@@ -35,8 +35,8 @@ export type CreateDeliveryNoteInput = {
 export type RegisterDeliveryNoteRefundInput = {
   deliveryNoteId: string;
   amountOriginal: number;
-  currency: string;
-  method: PaymentMethod | string;
+  currency: SqlPaymentCurrency;
+  method: SqlPaymentMethod;
   exchangeRateUsed: number;
   reason: string;
 };
