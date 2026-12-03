@@ -80,6 +80,18 @@ export async function closeCashRegister(
   return client.rpc('close_cash_register', args);
 }
 
+export type ExpectedCashSummary = {
+  cash_usd: number;
+  cash_bs: number;
+  pago_movil_bs: number;
+  transfer_bs: number;
+  usdt: number;
+};
+
+function round2(value: number) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
 export async function getCashRegisterSessionSummary(client: AppSupabaseClient, tenantId: string, sessionId: string) {
   const [sessionResult, paymentResult, refundResult, salesResult, closureResult] = await Promise.all([
     getCashRegisterSession(client, tenantId, sessionId),
@@ -104,26 +116,105 @@ export async function getCashRegisterSessionSummary(client: AppSupabaseClient, t
         amountUsdEquivalent: 0,
         count: 0,
       };
-      total.amountOriginal += row.amount_original;
-      total.amountUsdEquivalent += row.amount_usd_equivalent;
+      total.amountOriginal = round2(total.amountOriginal + Number(row.amount_original ?? 0));
+      total.amountUsdEquivalent = round2(total.amountUsdEquivalent + Number(row.amount_usd_equivalent ?? 0));
       total.count += 1;
       totals.set(key, total);
     }
     return [...totals.values()];
   };
 
-  const cashPayments = (paymentResult.data ?? []).filter((payment) => !payment.is_voided);
+  // Coherente exactamente con public.close_cash_register (00001:1502-1670):
+  // - Se incluyen TODOS los pagos con payment_kind = 'sale_payment' de la sesión,
+  //   AUNQUE is_voided = true (el dinero sí ingresó originalmente).
+  // - Los egresos reales por ventas anuladas se descuentan vía delivery_note_refunds.
+  // - El cambio entregado físicamente (delivery_notes.change_amount_original / change_usd)
+  //   también se descuenta aunque la nota haya sido anulada posteriormente.
+  const salePayments = (paymentResult.data ?? []).filter(
+    (payment) => (payment.payment_kind ?? 'sale_payment') === 'sale_payment'
+  );
   const cashRefunds = refundResult.data ?? [];
+  const sales = salesResult.data ?? [];
+  const session = sessionResult.data;
+
+  let payCashUsd = 0;
+  let payCashBs = 0;
+  let payPagoMovil = 0;
+  let payTransferBs = 0;
+  let payUsdt = 0;
+  let totalPaymentsUsd = 0;
+
+  for (const payment of salePayments) {
+    const amountOriginal = Number(payment.amount_original ?? 0);
+    totalPaymentsUsd += Number(payment.amount_usd_equivalent ?? 0);
+    if (payment.method === 'cash_usd' && payment.currency === 'USD') payCashUsd += amountOriginal;
+    else if (payment.method === 'cash_bs' && payment.currency === 'BS') payCashBs += amountOriginal;
+    else if (payment.method === 'pago_movil' && payment.currency === 'BS') payPagoMovil += amountOriginal;
+    else if (payment.method === 'transfer_bs' && payment.currency === 'BS') payTransferBs += amountOriginal;
+    else if (payment.method === 'usdt' && payment.currency === 'USDT') payUsdt += amountOriginal;
+  }
+
+  let refundCashUsd = 0;
+  let refundCashBs = 0;
+  let refundPagoMovil = 0;
+  let refundTransferBs = 0;
+  let refundUsdt = 0;
+  let totalRefundsUsd = 0;
+
+  for (const refund of cashRefunds) {
+    const amountOriginal = Number(refund.amount_original ?? 0);
+    totalRefundsUsd += Number(refund.amount_usd_equivalent ?? 0);
+    if (refund.method === 'cash_usd' && refund.currency === 'USD') refundCashUsd += amountOriginal;
+    else if (refund.method === 'cash_bs' && refund.currency === 'BS') refundCashBs += amountOriginal;
+    else if (refund.method === 'pago_movil' && refund.currency === 'BS') refundPagoMovil += amountOriginal;
+    else if (refund.method === 'transfer_bs' && refund.currency === 'BS') refundTransferBs += amountOriginal;
+    else if (refund.method === 'usdt' && refund.currency === 'USDT') refundUsdt += amountOriginal;
+  }
+
+  let changeUsd = 0;
+  let changeBs = 0;
+  let totalChangeUsdEquivalent = 0;
+
+  for (const note of sales) {
+    const changeOriginal = Number(note.change_amount_original ?? 0);
+    totalChangeUsdEquivalent += Number(note.change_usd ?? 0);
+    if (note.change_currency === 'USD') changeUsd += changeOriginal;
+    else if (note.change_currency === 'BS') changeBs += changeOriginal;
+  }
+
+  const openingCashUsd = Number(session.opening_cash_usd ?? 0);
+  const openingCashBs = Number(session.opening_cash_bs ?? 0);
+  const openingRateBcvUsd = Number(session.opening_rate_bcv_usd ?? 0);
+
+  const expectedSummary: ExpectedCashSummary = {
+    cash_usd: round2(openingCashUsd + payCashUsd - changeUsd - refundCashUsd),
+    cash_bs: round2(openingCashBs + payCashBs - changeBs - refundCashBs),
+    pago_movil_bs: round2(payPagoMovil - refundPagoMovil),
+    transfer_bs: round2(payTransferBs - refundTransferBs),
+    usdt: round2(payUsdt - refundUsdt),
+  };
+
+  const openingBsInUsd = openingRateBcvUsd > 0 ? openingCashBs / openingRateBcvUsd : 0;
+  const totalExpectedUsd = round2(
+    openingCashUsd + openingBsInUsd + totalPaymentsUsd - totalChangeUsdEquivalent - totalRefundsUsd
+  );
 
   return {
     data: {
-      session: sessionResult.data,
-      payments: cashPayments,
+      session,
+      payments: salePayments,
       refunds: cashRefunds,
-      sales: salesResult.data ?? [],
+      sales,
       closure: closureResult.data,
-      paymentsByMethodCurrency: sumByMethodAndCurrency(cashPayments),
+      paymentsByMethodCurrency: sumByMethodAndCurrency(salePayments),
       refundsByMethodCurrency: sumByMethodAndCurrency(cashRefunds),
+      changeDelivered: {
+        usd: round2(changeUsd),
+        bs: round2(changeBs),
+        totalUsdEquivalent: round2(totalChangeUsdEquivalent),
+      },
+      expectedSummary,
+      totalExpectedUsd,
     },
     error: null,
   };

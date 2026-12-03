@@ -4,7 +4,7 @@ import { cookies } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { createClient } from '@/lib/supabase/server';
 import { requireTenantRole } from '@/lib/permissions/authorize';
-import { toBackendError } from '@/lib/errors/backend-error';
+import { mapSupabaseError, toBackendError } from '@/lib/errors/backend-error';
 import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
 import { createCustomer, setCustomerActive, updateCustomer, type CustomerInput } from '@kora/db';
 
@@ -40,7 +40,9 @@ async function finishCustomerWrite(result: Promise<{ error: unknown }>, operatio
   const { error } = await result;
   if (error) {
     console.error(`[customer-action] ${operation} failed`, error);
-    return { error: 'No se pudo guardar el cliente. Intenta nuevamente.' };
+    return {
+      error: mapSupabaseError(error, 'No se pudo guardar el cliente. Intenta nuevamente.').message,
+    };
   }
   revalidatePath('/clientes');
   revalidatePath('/ventas');

@@ -1,5 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {
+  ALL_ENABLED_PLAN_FEATURES,
+  BILLING_PERIOD_VALUES,
+  CANONICAL_PLAN_FEATURE_KEYS,
+  PLAN_FEATURE_CATALOG,
+  POS_BASIC_PLAN_FEATURES,
+  SUPPORTED_BILLING_CURRENCIES,
+  computePlanConfigurationWarnings,
+  extractCanonicalPlanFeatures,
+  getActiveSelectablePlans,
+  getRegisteredPeriodsForPlan,
+  mergeCanonicalPlanFeatures,
+  parsePlanFeaturesFromFormEntries,
+  validateCreateBillingOptionInput,
+} from '../src/platform-plans.ts';
 
 // Helper de redondeo idéntico a money.ts
 function roundMoney(amount, decimals = 2) {
@@ -157,4 +172,128 @@ test('Valores pequeños y precisión de redondeo', () => {
   assert.equal(res.isFullyPaid, true);
   assert.equal(res.totalUsdPaid, 0.1);
   assert.equal(res.changeUsd, 0.01);
+});
+
+test('Fase 3.23 (domain): catálogo de 7 funcionalidades, serialización booleana y preservación de claves desconocidas', () => {
+  assert.deepEqual(CANONICAL_PLAN_FEATURE_KEYS, [
+    'sales',
+    'inventory',
+    'cash_register',
+    'exchange_rates',
+    'customers',
+    'team',
+    'suppliers',
+  ]);
+  assert.equal(PLAN_FEATURE_CATALOG.length, 7);
+
+  const parsed = parsePlanFeaturesFromFormEntries([
+    ['feature_sales', 'true'],
+    ['feature_inventory', 'on'],
+    ['feature_cash_register', 'true'],
+    ['feature_exchange_rates', 'true'],
+    ['feature_customers', 'true'],
+  ]);
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.data, POS_BASIC_PLAN_FEATURES);
+  for (const key of CANONICAL_PLAN_FEATURE_KEYS) {
+    assert.equal(typeof parsed.data[key], 'boolean');
+  }
+
+  // Preserva claves desconocidas preexistentes sin dejar que sustituyan las canónicas
+  const merged = mergeCanonicalPlanFeatures(
+    { legacy_flag: 'keep', sales: 'string_override_attempt', suppliers: true },
+    POS_BASIC_PLAN_FEATURES
+  );
+  assert.deepEqual(merged, {
+    legacy_flag: 'keep',
+    ...POS_BASIC_PLAN_FEATURES,
+  });
+
+  // Rechaza JSON manual o claves no reconocidas
+  assert.equal(parsePlanFeaturesFromFormEntries([['features', '{}']]).ok, false);
+  assert.equal(parsePlanFeaturesFromFormEntries([['feature_extra', 'true']]).ok, false);
+  assert.equal(parsePlanFeaturesFromFormEntries([['feature_sales', '1']]).ok, false);
+
+  // Advertencias de configuración
+  assert.equal(computePlanConfigurationWarnings(ALL_ENABLED_PLAN_FEATURES, 5).length, 0);
+  assert.equal(computePlanConfigurationWarnings(POS_BASIC_PLAN_FEATURES, 3).length, 1);
+  assert.equal(
+    computePlanConfigurationWarnings(
+      extractCanonicalPlanFeatures({ sales: false, inventory: true }),
+      1
+    ).length,
+    1
+  );
+});
+
+test('Fase 3.23 (domain): validación de periodos, monedas USD/USDT/EUR/VES, precios y planes activos', () => {
+  const validPlanId = '11111111-1111-4111-8111-111111111111';
+
+  for (const period of BILLING_PERIOD_VALUES) {
+    for (const currency of SUPPORTED_BILLING_CURRENCIES) {
+      for (const price of ['0', '0.00', 30, '29.99']) {
+        const result = validateCreateBillingOptionInput({
+          planId: validPlanId,
+          billingPeriod: period,
+          currencyCode: currency,
+          priceAmount: price,
+        });
+        assert.equal(result.ok, true);
+      }
+    }
+  }
+
+  // Rechaza "Mensual", monedas no soportadas, negativos y >2 decimales
+  assert.equal(
+    validateCreateBillingOptionInput({
+      planId: validPlanId,
+      billingPeriod: 'Mensual',
+      currencyCode: 'USDT',
+      priceAmount: 30,
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateCreateBillingOptionInput({
+      planId: validPlanId,
+      billingPeriod: 'monthly',
+      currencyCode: 'DOGE',
+      priceAmount: 30,
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateCreateBillingOptionInput({
+      planId: validPlanId,
+      billingPeriod: 'monthly',
+      currencyCode: 'USDT',
+      priceAmount: -1,
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateCreateBillingOptionInput({
+      planId: validPlanId,
+      billingPeriod: 'monthly',
+      currencyCode: 'USDT',
+      priceAmount: '30.999',
+    }).ok,
+    false
+  );
+
+  // Filtrado de planes activos y periodos existentes
+  const activeOnly = getActiveSelectablePlans([
+    { id: validPlanId, is_active: true },
+    { id: '22222222-2222-4222-8222-222222222222', is_active: false },
+  ]);
+  assert.equal(activeOnly.length, 1);
+  assert.equal(activeOnly[0].id, validPlanId);
+
+  const periods = getRegisteredPeriodsForPlan(validPlanId, [
+    { plan_id: validPlanId, billing_period: 'monthly' },
+    { plan_id: validPlanId, billing_period: 'annual' },
+  ]);
+  assert.equal(periods.has('monthly'), true);
+  assert.equal(periods.has('annual'), true);
+  assert.equal(periods.has('quarterly'), false);
 });

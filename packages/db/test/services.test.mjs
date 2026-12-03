@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerExchangeRate } from '../src/queries/rates.ts';
-import { getProducts, getProductById, getInventoryMovements, registerInventoryMovement } from '../src/queries/inventory.ts';
+import {
+  getProducts,
+  getProductById,
+  getInventoryMovements,
+  registerInventoryMovement,
+  getProductCategories,
+  createProductCategory,
+  updateProductCategory,
+  deleteProductCategory,
+} from '../src/queries/inventory.ts';
 import {
   getDeliveryNotes,
   getDeliveryNoteById,
@@ -35,29 +44,46 @@ import {
   updateTenantMemberRole,
   setTenantMemberActive,
   transferTenantOwnership,
+  getTenantInvitations,
+  createTenantInvitation,
+  inspectTenantInvitation,
+  getMyInvitationActivationStatus,
+  revokeTenantInvitation,
+  acceptTenantInvitation,
+  rejectTenantInvitation,
 } from '../src/queries/members.ts';
 import {
   isPlatformAdmin,
   getTenantCurrentSubscription,
   checkTenantFeature,
+  updateTenantSettings,
+  updateMyProfile,
 } from '../src/queries/tenants.ts';
 import {
   getPlatformPlans,
+  getPlatformPlanById,
   createPlatformPlan,
   updatePlatformPlan,
   setPlatformPlanActive,
   getPlatformBillingOptions,
+  getPlatformBillingOptionById,
   createPlatformBillingOption,
   updatePlatformBillingOption,
   setPlatformBillingOptionActive,
   getPlatformTenants,
+  getPlatformTenantById,
+  getPlatformTenantByProvisioningKey,
+  getPlatformUserMemberships,
   getPlatformTenantSubscriptions,
   createPlatformTenant,
+  setPlatformTenantActive,
   assignPlatformSubscription,
   replacePlatformSubscription,
   setPlatformSubscriptionStatus,
   getPlatformAuditLogs,
 } from '../src/queries/platform.ts';
+import { getAuditLogs } from '../src/queries/audit-logs.ts';
+import { getCommercialReport } from '../src/queries/reports.ts';
 import {
   getOpenCashRegister,
   getCashRegisterHistory,
@@ -153,19 +179,61 @@ test('delivery note writes use only the existing business RPCs', async () => {
   await createDeliveryNote(client, 'tenant-1', {
     items: [{ productId: 'product-1', qty: 2 }],
   });
-  await voidDeliveryNote(client, 'note-1', 'duplicate');
+  await voidDeliveryNote(client, 'tenant-1', 'note-1', 'duplicate');
   await registerDeliveryNoteRefund(client, 'tenant-1', {
     deliveryNoteId: 'note-1', amountOriginal: 5, currency: 'USD',
     method: 'cash_usd', exchangeRateUsed: 1, reason: 'return',
   });
 
-  assert.deepEqual(client.calls.filter((call) => call.kind === 'rpc').map(({ name }) => name), [
+  const rpcCalls = client.calls.filter((call) => call.kind === 'rpc');
+  assert.deepEqual(rpcCalls.map(({ name }) => name), [
     'create_delivery_note', 'void_delivery_note', 'register_delivery_note_refund',
   ]);
   assert.equal(client.calls.some((call) => call.kind === 'from'), false);
-  assert.deepEqual(client.calls.filter((call) => call.kind === 'rpc')[0].args, {
+  assert.deepEqual(rpcCalls[0].args, {
     p_tenant_id: 'tenant-1',
     p_items: [{ product_id: 'product-1', qty: 2 }],
+  });
+  assert.deepEqual(rpcCalls[1].args, {
+    p_tenant_id: 'tenant-1',
+    p_delivery_note_id: 'note-1',
+    p_void_reason: 'duplicate',
+  });
+});
+
+test('createDeliveryNote serializes multiple mixed payments in exact PostgreSQL order', async () => {
+  const client = createMockClient();
+  await createDeliveryNote(client, 'tenant-1', {
+    items: [{ productId: 'product-1', qty: 2 }],
+    ivaRate: 16,
+    payments: [
+      { method: 'cash_usd', currency: 'USD', amountOriginal: 5 },
+      { method: 'pago_movil', currency: 'BS', amountOriginal: 400, exchangeRateUsed: 50, referenceCode: 'PM-001' },
+      { method: 'usdt', currency: 'USDT', amountOriginal: 10.2, referenceCode: 'TX-99' },
+    ],
+  });
+
+  const rpcCalls = client.calls.filter((call) => call.kind === 'rpc');
+  assert.equal(rpcCalls.length, 1);
+  assert.deepEqual(rpcCalls[0], {
+    kind: 'rpc',
+    name: 'create_delivery_note',
+    args: {
+      p_tenant_id: 'tenant-1',
+      p_iva_rate: 16,
+      p_items: [{ product_id: 'product-1', qty: 2 }],
+      p_payments: [
+        { method: 'cash_usd', currency: 'USD', amount_original: 5 },
+        {
+          method: 'pago_movil',
+          currency: 'BS',
+          amount_original: 400,
+          exchange_rate_used: 50,
+          reference_code: 'PM-001',
+        },
+        { method: 'usdt', currency: 'USDT', amount_original: 10.2, reference_code: 'TX-99' },
+      ],
+    },
   });
 });
 
@@ -307,17 +375,48 @@ test('cash close rejects missing/already closed sessions before calling the RPC'
   assert.equal(client.calls.some((call) => call.kind === 'rpc'), false);
 });
 
-test('cash session summary separates currencies and reports stored USD equivalents', async () => {
+test('GAP-06: cash session summary matches close_cash_register SQL across voided payments, change, partial/full refunds, and payment_kind', async () => {
+  const sessionRow = {
+    id: 'session-1',
+    tenant_id: 'tenant-1',
+    closed_at: null,
+    opening_cash_usd: 100,
+    opening_cash_bs: 1000,
+    opening_rate_bcv_usd: 50, // = $20
+  };
   const paymentRows = [
-    { id: 'p1', tenant_id: 'tenant-1', session_id: 'session-1', method: 'CASH_VES', currency: 'VES', amount_original: 400, amount_usd_equivalent: 10, is_voided: false },
-    { id: 'p2', tenant_id: 'tenant-1', session_id: 'session-1', method: 'CASH_VES', currency: 'VES', amount_original: 80, amount_usd_equivalent: 2, is_voided: true },
+    // Venta completada: $20 en efectivo USD (con $2 de cambio USD) + Bs 400 pago móvil ($8)
+    { id: 'p1', tenant_id: 'tenant-1', session_id: 'session-1', payment_kind: 'sale_payment', method: 'cash_usd', currency: 'USD', amount_original: 20, amount_usd_equivalent: 20, is_voided: false },
+    { id: 'p2', tenant_id: 'tenant-1', session_id: 'session-1', payment_kind: 'sale_payment', method: 'pago_movil', currency: 'BS', amount_original: 400, amount_usd_equivalent: 8, is_voided: false },
+    // Venta anulada posteriormente: sus pagos se conservan en caja (is_voided: true) y los egresos se descuentan solo vía delivery_note_refunds
+    { id: 'p3', tenant_id: 'tenant-1', session_id: 'session-1', payment_kind: 'sale_payment', method: 'cash_bs', currency: 'BS', amount_original: 500, amount_usd_equivalent: 10, is_voided: true },
+    { id: 'p4', tenant_id: 'tenant-1', session_id: 'session-1', payment_kind: 'sale_payment', method: 'usdt', currency: 'USDT', amount_original: 15, amount_usd_equivalent: 15, is_voided: true },
+    // Pago no perteneciente a sale_payment debe excluirse igual que close_cash_register SQL
+    { id: 'p5', tenant_id: 'tenant-1', session_id: 'session-1', payment_kind: 'customer_credit_payment', method: 'cash_usd', currency: 'USD', amount_original: 50, amount_usd_equivalent: 50, is_voided: false },
   ];
-  const client = createMockClient({ rows: paymentRows });
+  const salesRows = [
+    { id: 'n1', tenant_id: 'tenant-1', session_id: 'session-1', status: 'completed', change_currency: 'USD', change_amount_original: 2, change_usd: 2 },
+    { id: 'n2', tenant_id: 'tenant-1', session_id: 'session-1', status: 'voided', change_currency: 'BS', change_amount_original: 50, change_usd: 1 },
+  ];
+  const refundRows = [
+    // Reembolso parcial de cash_bs (Bs 200 = $4) y reembolso total de usdt ($15)
+    { id: 'r1', tenant_id: 'tenant-1', session_id: 'session-1', method: 'cash_bs', currency: 'BS', amount_original: 200, amount_usd_equivalent: 4 },
+    { id: 'r2', tenant_id: 'tenant-1', session_id: 'session-1', method: 'usdt', currency: 'USDT', amount_original: 15, amount_usd_equivalent: 15 },
+  ];
+
+  const client = createMockClient();
   client.from = (table) => {
     client.calls.push({ kind: 'from', table });
-    const result = table === 'cash_register_sessions'
-      ? [{ id: 'session-1', tenant_id: 'tenant-1', closed_at: null }]
-      : table === 'payments' ? paymentRows : [];
+    const result =
+      table === 'cash_register_sessions'
+        ? [sessionRow]
+        : table === 'payments'
+          ? paymentRows
+          : table === 'delivery_note_refunds'
+            ? refundRows
+            : table === 'delivery_notes'
+              ? salesRows
+              : [];
     const query = {
       select() { return query; }, eq() { return query; }, order() { return query; }, limit() { return query; },
       maybeSingle() { return Promise.resolve({ data: result[0] ?? null, error: null }); },
@@ -325,11 +424,40 @@ test('cash session summary separates currencies and reports stored USD equivalen
     };
     return query;
   };
+
   const summary = await getCashRegisterSessionSummary(client, 'tenant-1', 'session-1');
   assert.equal(summary.error, null);
+
+  // Incluye pagos con is_voided = true, excluye customer_credit_payment
+  assert.equal(summary.data.payments.length, 4);
   assert.deepEqual(summary.data.paymentsByMethodCurrency, [
-    { method: 'CASH_VES', currency: 'VES', amountOriginal: 400, amountUsdEquivalent: 10, count: 1 },
+    { method: 'cash_usd', currency: 'USD', amountOriginal: 20, amountUsdEquivalent: 20, count: 1 },
+    { method: 'pago_movil', currency: 'BS', amountOriginal: 400, amountUsdEquivalent: 8, count: 1 },
+    { method: 'cash_bs', currency: 'BS', amountOriginal: 500, amountUsdEquivalent: 10, count: 1 },
+    { method: 'usdt', currency: 'USDT', amountOriginal: 15, amountUsdEquivalent: 15, count: 1 },
   ]);
+  assert.deepEqual(summary.data.refundsByMethodCurrency, [
+    { method: 'cash_bs', currency: 'BS', amountOriginal: 200, amountUsdEquivalent: 4, count: 1 },
+    { method: 'usdt', currency: 'USDT', amountOriginal: 15, amountUsdEquivalent: 15, count: 1 },
+  ]);
+  assert.deepEqual(summary.data.changeDelivered, { usd: 2, bs: 50, totalUsdEquivalent: 3 });
+
+  // Saldos esperados idénticos a close_cash_register SQL:
+  // cash_usd = 100 + 20 - 2 - 0 = 118
+  // cash_bs = 1000 + 500 - 50 - 200 = 1250
+  // pago_movil_bs = 400 - 0 = 400
+  // transfer_bs = 0 - 0 = 0
+  // usdt = 15 - 15 = 0
+  assert.deepEqual(summary.data.expectedSummary, {
+    cash_usd: 118,
+    cash_bs: 1250,
+    pago_movil_bs: 400,
+    transfer_bs: 0,
+    usdt: 0,
+  });
+
+  // totalExpectedUsd = 100 + (1000/50=20) + (20+8+10+15=53) - (2+1=3) - (4+15=19) = 151.00
+  assert.equal(summary.data.totalExpectedUsd, 151);
 });
 
 test('platform admin and tenant subscription helpers invoke exact contracts', async () => {
@@ -379,8 +507,12 @@ test('platform plans and billing options wrappers invoke exact tables and RPCs',
     priceAmount: 35,
   });
   await setPlatformBillingOptionActive(client, 'opt-1', true);
+  await getPlatformPlanById(client, 'plan-1');
+  await getPlatformBillingOptionById(client, 'opt-1');
 
   assert.deepEqual(client.calls.filter((call) => call.kind === 'from').map(({ table }) => table), [
+    'plans',
+    'plan_billing_options',
     'plans',
     'plan_billing_options',
   ]);
@@ -413,6 +545,9 @@ test('platform plans and billing options wrappers invoke exact tables and RPCs',
 test('platform tenant, subscription, and audit log wrappers invoke exact tables and RPCs', async () => {
   const client = createMockClient({ rpcResult: { data: 'tenant-new', error: null } });
   await getPlatformTenants(client, { activeOnly: true, search: 'Kora' });
+  await getPlatformTenantById(client, 'tenant-1');
+  await getPlatformTenantByProvisioningKey(client, 'op:req-12345678');
+  await getPlatformUserMemberships(client, 'user-1');
   await getPlatformTenantSubscriptions(client, 'tenant-1');
   await createPlatformTenant(client, {
     name: 'Comercial Kora',
@@ -420,6 +555,7 @@ test('platform tenant, subscription, and audit log wrappers invoke exact tables 
     billingOptionId: 'opt-1',
     rif: 'J-12345678-9',
     defaultIva: 16,
+    idempotencyKey: 'op:req-12345678',
   });
   await assignPlatformSubscription(client, {
     tenantId: 'tenant-1',
@@ -440,6 +576,9 @@ test('platform tenant, subscription, and audit log wrappers invoke exact tables 
 
   assert.deepEqual(client.calls.filter((call) => call.kind === 'from').map(({ table }) => table), [
     'tenants',
+    'tenants',
+    'tenants',
+    'tenant_memberships',
     'tenant_subscriptions',
     'platform_audit_logs',
   ]);
@@ -453,6 +592,7 @@ test('platform tenant, subscription, and audit log wrappers invoke exact tables 
         p_billing_option_id: 'opt-1',
         p_rif: 'J-12345678-9',
         p_default_iva: 16,
+        p_idempotency_key: 'op:req-12345678',
       },
     },
     {
@@ -471,4 +611,105 @@ test('platform tenant, subscription, and audit log wrappers invoke exact tables 
       args: { p_tenant_id: 'tenant-1', p_new_status: 'suspended', p_reason: 'Falta de pago' },
     },
   ]);
+});
+
+test('GAP-01/02/03/04/07/08: new @kora/db wrappers invoke exact tenant-scoped tables and RPC contracts', async () => {
+  const client = createMockClient({ rpcResult: { data: 'id-1', error: null } });
+
+  await updateTenantSettings(client, 'tenant-1', { name: 'Kora Shop', rif: 'J-1', defaultIva: 16 });
+  await getProductCategories(client, 'tenant-1');
+  await createProductCategory(client, 'tenant-1', { name: 'Bebidas', description: 'Frías' });
+  await updateProductCategory(client, 'tenant-1', { categoryId: 'cat-1', name: 'Bebidas y Jugos', description: null });
+  await deleteProductCategory(client, 'tenant-1', 'cat-1');
+  await getCommercialReport(client, 'tenant-1', { from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', topLimit: 5 });
+  await setPlatformTenantActive(client, 'tenant-1', false, 'Mora');
+  await getTenantInvitations(client, 'tenant-1');
+  await createTenantInvitation(client, 'tenant-1', { email: 'user@kora.test', role: 'cajero', expiresInDays: 7, deliveryChannel: 'manual_code' });
+  await inspectTenantInvitation(client, 'KORA-ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789', 'tenant-1', 'a'.repeat(64));
+  await getMyInvitationActivationStatus(client, 'KORA-ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789', 'tenant-1');
+  await revokeTenantInvitation(client, 'tenant-1', 'inv-1');
+  await acceptTenantInvitation(client, 'tok'.repeat(22), { tenantId: 'tenant-1', activationMode: 'new_account', fullName: 'Ana Pérez' });
+  await rejectTenantInvitation(client, 'inv-1');
+  await updateMyProfile(client, 'Ana Pérez');
+
+  assert.deepEqual(client.calls.filter((call) => call.kind === 'rpc'), [
+    { kind: 'rpc', name: 'update_tenant_settings', args: { p_tenant_id: 'tenant-1', p_name: 'Kora Shop', p_rif: 'J-1', p_default_iva: 16 } },
+    { kind: 'rpc', name: 'create_product_category', args: { p_tenant_id: 'tenant-1', p_name: 'Bebidas', p_description: 'Frías' } },
+    { kind: 'rpc', name: 'update_product_category', args: { p_tenant_id: 'tenant-1', p_category_id: 'cat-1', p_name: 'Bebidas y Jugos', p_description: null } },
+    { kind: 'rpc', name: 'delete_product_category', args: { p_tenant_id: 'tenant-1', p_category_id: 'cat-1' } },
+    { kind: 'rpc', name: 'get_commercial_report', args: { p_tenant_id: 'tenant-1', p_from: '2026-12-01T00:00:00Z', p_to: '2026-12-02T00:00:00Z', p_top_limit: 5 } },
+    { kind: 'rpc', name: 'platform_set_tenant_active', args: { p_tenant_id: 'tenant-1', p_is_active: false, p_reason: 'Mora' } },
+    { kind: 'rpc', name: 'create_tenant_invitation', args: { p_tenant_id: 'tenant-1', p_email: 'user@kora.test', p_role: 'cajero', p_expires_in_days: 7, p_delivery_channel: 'manual_code' } },
+    { kind: 'rpc', name: 'inspect_tenant_invitation', args: { p_code: 'KORA-ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789', p_tenant_id: 'tenant-1', p_client_key: 'a'.repeat(64) } },
+    { kind: 'rpc', name: 'get_my_invitation_activation_status', args: { p_token: 'KORA-ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789', p_tenant_id: 'tenant-1' } },
+    { kind: 'rpc', name: 'revoke_tenant_invitation', args: { p_tenant_id: 'tenant-1', p_invitation_id: 'inv-1' } },
+    { kind: 'rpc', name: 'accept_tenant_invitation', args: { p_token: 'tok'.repeat(22), p_tenant_id: 'tenant-1', p_activation_mode: 'new_account', p_full_name: 'Ana Pérez' } },
+    { kind: 'rpc', name: 'reject_tenant_invitation', args: { p_invitation_id: 'inv-1' } },
+    { kind: 'rpc', name: 'update_my_profile', args: { p_full_name: 'Ana Pérez' } },
+  ]);
+
+  // Verificar getAuditLogs con filtros, orden estable y paginación en servidor
+  const auditCalls = [];
+  const auditClient = {
+    from(table) {
+      auditCalls.push({ kind: 'from', table });
+      const q = {
+        select(cols, opts) { auditCalls.push({ kind: 'select', cols, opts }); return q; },
+        eq(c, v) { auditCalls.push({ kind: 'eq', c, v }); return q; },
+        gte(c, v) { auditCalls.push({ kind: 'gte', c, v }); return q; },
+        lt(c, v) { auditCalls.push({ kind: 'lt', c, v }); return q; },
+        order(c, opts) { auditCalls.push({ kind: 'order', c, opts }); return q; },
+        range(from, to) { auditCalls.push({ kind: 'range', from, to }); return Promise.resolve({ data: [{ id: 'a1' }], count: 30, error: null }); },
+      };
+      return q;
+    },
+  };
+  const auditRes = await getAuditLogs(auditClient, 'tenant-1', {
+    from: '2026-12-01T00:00:00Z',
+    to: '2026-12-02T00:00:00Z',
+    actorId: 'actor-1',
+    action: 'sale.voided',
+    page: 2,
+    pageSize: 10,
+  });
+  assert.equal(auditRes.count, 30);
+  assert.equal(auditRes.totalPages, 3);
+  assert.equal(auditRes.hasPrevPage, true);
+  assert.equal(auditRes.hasNextPage, true);
+  assert.ok(auditCalls.some((c) => c.kind === 'eq' && c.c === 'tenant_id' && c.v === 'tenant-1'));
+  assert.ok(auditCalls.some((c) => c.kind === 'order' && c.c === 'created_at'));
+  assert.ok(auditCalls.some((c) => c.kind === 'order' && c.c === 'id'));
+  assert.ok(auditCalls.some((c) => c.kind === 'range' && c.from === 10 && c.to === 19));
+});
+
+test('POST-01: getPlatformAuditLogs includes tenant-scoped entity events (tenant.activated/deactivated) when filtering by UUID tenantId while keeping global events separate and safe', async () => {
+  const validTenantId = '11111111-1111-4111-8111-111111111111';
+  const uuidClient = createMockClient();
+  await getPlatformAuditLogs(uuidClient, { tenantId: validTenantId, limit: 25 });
+
+  assert.ok(
+    uuidClient.calls.some(
+      (call) =>
+        call.kind === 'or' &&
+        call.value ===
+          `tenant_id.eq.${validTenantId},and(entity_type.eq.tenant,entity_id.eq.${validTenantId})`
+    )
+  );
+  assert.equal(uuidClient.calls.some((call) => call.kind === 'eq' && call.column === 'tenant_id'), false);
+
+  // Sin filtro tenantId: consulta todos los eventos (globales y de negocios) sin cláusula or/eq(tenant_id)
+  const globalClient = createMockClient();
+  await getPlatformAuditLogs(globalClient, { limit: 25 });
+  assert.equal(globalClient.calls.some((call) => call.kind === 'or'), false);
+  assert.equal(globalClient.calls.some((call) => call.kind === 'eq' && call.column === 'tenant_id'), false);
+
+  // Entrada no-UUID nunca se interpola en .or(...)
+  const nonUuidClient = createMockClient();
+  await getPlatformAuditLogs(nonUuidClient, { tenantId: 'not-a-uuid,evil()' });
+  assert.equal(nonUuidClient.calls.some((call) => call.kind === 'or'), false);
+  assert.ok(
+    nonUuidClient.calls.some(
+      (call) => call.kind === 'eq' && call.column === 'tenant_id' && call.value === 'not-a-uuid,evil()'
+    )
+  );
 });

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import {
   createDeliveryNote,
+  getProductsByIds,
   registerDeliveryNoteRefund,
   SQL_PAYMENT_CURRENCIES,
   SQL_PAYMENT_METHOD_CURRENCY,
@@ -17,8 +18,13 @@ import {
   type SqlPaymentCurrency,
   type SqlPaymentMethod,
 } from '@kora/db';
+import {
+  convertToUsd,
+  reconcileCanonicalPayments,
+  roundMoney,
+} from '@kora/domain';
 import { requireTenantRole } from '@/lib/permissions/authorize';
-import { toBackendError } from '@/lib/errors/backend-error';
+import { mapSupabaseError, toBackendError } from '@/lib/errors/backend-error';
 import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
 
 export type SalesActionState = {
@@ -61,37 +67,247 @@ async function resolveSalesContext(
   }
 }
 
-function parsePositiveNumber(raw: FormDataEntryValue | null, label: string) {
-  const value = parseFloat(String(raw ?? ''));
-  if (!Number.isFinite(value) || value <= 0) {
-    return { error: `${label} debe ser un número positivo` as const };
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+function parseStrictNumber(raw: FormDataEntryValue | string | number | null | undefined) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !STRICT_DECIMAL_RE.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+}
+
+function parsePositiveNumber(
+  raw: FormDataEntryValue | string | number | null | undefined,
+  label: string
+): { value: number } | { error: string } {
+  const value = parseStrictNumber(raw);
+  if (value === null || value <= 0) {
+    return { error: `${label} debe ser un número positivo` };
   }
   return { value };
+}
+
+function validateAndBuildPayment(raw: {
+  method: string;
+  currency: string;
+  amount: FormDataEntryValue | string | number | null | undefined;
+  exchangeRate: FormDataEntryValue | string | number | null | undefined;
+  reference: string | null;
+}): { payment: DeliveryNotePaymentInput } | { error: string } {
+  const methodRaw = raw.method.trim();
+  const currencyRaw = raw.currency.trim().toUpperCase();
+
+  if (!isSqlPaymentMethod(methodRaw)) {
+    return {
+      error:
+        'El método de pago no es válido. Usa cash_usd, cash_bs, pago_movil, transfer_bs o usdt.',
+    };
+  }
+  if (!isSqlPaymentCurrency(currencyRaw)) {
+    return { error: 'La moneda del pago no es válida. Usa USD, BS o USDT.' };
+  }
+  if (SQL_PAYMENT_METHOD_CURRENCY[methodRaw] !== currencyRaw) {
+    return { error: 'La moneda no corresponde al método de pago seleccionado' };
+  }
+
+  const amount = parsePositiveNumber(raw.amount, 'El monto del pago');
+  if ('error' in amount) return { error: amount.error };
+
+  const payment: DeliveryNotePaymentInput = {
+    method: methodRaw,
+    currency: currencyRaw,
+    amountOriginal: amount.value,
+    referenceCode: raw.reference,
+  };
+
+  const hasRate =
+    raw.exchangeRate !== null &&
+    raw.exchangeRate !== undefined &&
+    String(raw.exchangeRate).trim() !== '';
+
+  let effectiveRate = 1;
+  if (hasRate) {
+    const rate = parsePositiveNumber(raw.exchangeRate, 'La tasa del pago');
+    if ('error' in rate) return { error: rate.error };
+    payment.exchangeRateUsed = rate.value;
+    effectiveRate = rate.value;
+  } else if (currencyRaw === 'BS') {
+    return { error: 'La tasa del pago en BS es obligatoria y debe ser mayor a cero' };
+  }
+
+  const usdEquivalent =
+    currencyRaw === 'USD' || currencyRaw === 'USDT'
+      ? roundMoney(amount.value)
+      : convertToUsd(amount.value, effectiveRate);
+
+  if (!Number.isFinite(usdEquivalent) || usdEquivalent <= 0) {
+    return { error: 'El equivalente en USD de cada pago debe ser mayor a cero' };
+  }
+
+  return { payment };
+}
+
+function parsePaymentsFromFormData(
+  formData: FormData
+): { payments: DeliveryNotePaymentInput[] } | { error: string } {
+  const paymentsJsonRaw = formData.get('payments_json');
+  if (paymentsJsonRaw !== null && String(paymentsJsonRaw).trim() !== '') {
+    if (typeof paymentsJsonRaw !== 'string') {
+      return { error: 'La estructura de pagos enviada no es válida' };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(paymentsJsonRaw);
+    } catch {
+      return { error: 'La estructura de pagos enviada está malformada' };
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return { error: 'Debes registrar al menos un pago válido para emitir la nota de entrega' };
+    }
+    const payments: DeliveryNotePaymentInput[] = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        return { error: 'Cada pago debe ser un objeto válido' };
+      }
+      const record = entry as Record<string, unknown>;
+      const method = typeof record.method === 'string' ? record.method : '';
+      const currency = typeof record.currency === 'string' ? record.currency : '';
+      const amountRaw = record.amountOriginal ?? record.amount_original;
+      if (typeof amountRaw !== 'string' && typeof amountRaw !== 'number') {
+        return { error: 'El monto del pago debe ser un número positivo' };
+      }
+      const rateRaw = record.exchangeRateUsed ?? record.exchange_rate_used;
+      if (
+        rateRaw !== undefined &&
+        rateRaw !== null &&
+        typeof rateRaw !== 'string' &&
+        typeof rateRaw !== 'number'
+      ) {
+        return { error: 'La tasa del pago debe ser un número positivo' };
+      }
+      const refRaw = record.referenceCode ?? record.reference_code;
+      if (refRaw !== undefined && refRaw !== null && typeof refRaw !== 'string') {
+        return { error: 'La referencia del pago no es válida' };
+      }
+      const reference = typeof refRaw === 'string' ? refRaw.trim() || null : null;
+
+      const built = validateAndBuildPayment({
+        method,
+        currency,
+        amount: amountRaw,
+        exchangeRate: rateRaw ?? null,
+        reference,
+      });
+      if ('error' in built) return { error: built.error };
+      payments.push(built.payment);
+    }
+    return { payments };
+  }
+
+  const methods = formData.getAll('payment_method').map((value) => String(value).trim());
+  const currencies = formData
+    .getAll('payment_currency')
+    .map((value) => String(value).trim().toUpperCase());
+  const amounts = formData.getAll('payment_amount').map((value) => String(value).trim());
+  const rates = formData.getAll('payment_exchange_rate').map((value) => String(value).trim());
+  const references = formData.getAll('payment_reference').map((value) => String(value).trim());
+
+  const rowCount = Math.max(
+    methods.length,
+    currencies.length,
+    amounts.length,
+    rates.length,
+    references.length
+  );
+
+  const payments: DeliveryNotePaymentInput[] = [];
+  for (let index = 0; index < rowCount; index += 1) {
+    const methodRaw = methods[index] ?? '';
+    const currencyRaw = currencies[index] ?? '';
+    const amountRaw = amounts[index] ?? '';
+    const rateRaw = rates[index] ?? '';
+    const referenceRaw = references[index] ?? '';
+
+    const hasAnyValue = Boolean(methodRaw || amountRaw || rateRaw || referenceRaw);
+    if (!hasAnyValue) {
+      if (currencyRaw && !isSqlPaymentCurrency(currencyRaw)) {
+        return { error: 'La moneda del pago no es válida. Usa USD, BS o USDT.' };
+      }
+      continue;
+    }
+
+    const built = validateAndBuildPayment({
+      method: methodRaw,
+      currency: currencyRaw,
+      amount: amountRaw,
+      exchangeRate: rateRaw,
+      reference: referenceRaw || null,
+    });
+    if ('error' in built) return { error: built.error };
+    payments.push(built.payment);
+  }
+
+  if (payments.length === 0) {
+    return { error: 'Debes registrar al menos un pago para emitir la nota de entrega' };
+  }
+
+  return { payments };
 }
 
 export async function createDeliveryNoteAction(
   _prevState: SalesActionState | null,
   formData: FormData
 ): Promise<SalesActionState> {
+  const resolved = await resolveSalesContext(CREATE_SALE_ROLES);
+  if ('error' in resolved) return { error: resolved.error };
+
   const customerId = String(formData.get('customer_id') ?? '').trim() || null;
+  if (customerId && !uuidSchema.safeParse(customerId).success) {
+    return { error: 'Identificador de cliente inválido' };
+  }
+
   const notes = String(formData.get('notes') ?? '').trim() || null;
   const productIds = formData.getAll('item_product_id').map((value) => String(value).trim());
   const qtys = formData.getAll('item_qty').map((value) => String(value).trim());
   const prices = formData.getAll('item_unit_price_usd').map((value) => String(value).trim());
 
+  const itemRowCount = Math.max(productIds.length, qtys.length, prices.length);
   const items: DeliveryNoteItemInput[] = [];
-  for (let index = 0; index < productIds.length; index += 1) {
-    const productId = productIds[index];
-    if (!productId) continue;
-    const qty = parseFloat(qtys[index] ?? '');
-    if (!Number.isFinite(qty) || qty <= 0) {
+  const seenProductIds = new Set<string>();
+
+  for (let index = 0; index < itemRowCount; index += 1) {
+    const productId = productIds[index] ?? '';
+    const qtyRaw = qtys[index] ?? '';
+    const priceRaw = prices[index] ?? '';
+
+    if (!productId) {
+      if (qtyRaw || priceRaw) {
+        return { error: 'Cada línea con cantidad o precio debe seleccionar un producto' };
+      }
+      continue;
+    }
+    if (!uuidSchema.safeParse(productId).success) {
+      return { error: 'Identificador de producto inválido' };
+    }
+    if (seenProductIds.has(productId)) {
+      return { error: 'No se permiten productos duplicados en una misma venta' };
+    }
+    seenProductIds.add(productId);
+
+    const qty = parseStrictNumber(qtyRaw);
+    if (qty === null || qty <= 0) {
       return { error: 'Cada línea debe tener una cantidad positiva' };
     }
+
     const item: DeliveryNoteItemInput = { productId, qty };
-    const priceRaw = prices[index];
     if (priceRaw) {
-      const price = parseFloat(priceRaw);
-      if (!Number.isFinite(price) || price < 0) {
+      const price = parseStrictNumber(priceRaw);
+      if (price === null || price < 0) {
         return { error: 'El precio de línea no es válido' };
       }
       item.unitPriceUsd = price;
@@ -103,57 +319,67 @@ export async function createDeliveryNoteAction(
     return { error: 'Debes agregar al menos un producto a la nota' };
   }
 
-  const methodRaw = String(formData.get('payment_method') ?? '').trim();
-  const currency = String(formData.get('payment_currency') ?? '').trim().toUpperCase();
-  const amountRaw = String(formData.get('payment_amount') ?? '').trim();
-  const rateRaw = String(formData.get('payment_exchange_rate') ?? '').trim();
-  const referenceCode = String(formData.get('payment_reference') ?? '').trim() || null;
-
-  const payments: DeliveryNotePaymentInput[] = [];
-  if (methodRaw || amountRaw) {
-    if (!isSqlPaymentMethod(methodRaw)) {
-      return {
-        error:
-          'El método de pago no es válido. Usa cash_usd, cash_bs, pago_movil, transfer_bs o usdt.',
-      };
-    }
-    if (!isSqlPaymentCurrency(currency)) {
-      return { error: 'La moneda del pago no es válida. Usa USD, BS o USDT.' };
-    }
-    if (SQL_PAYMENT_METHOD_CURRENCY[methodRaw] !== currency) {
-      return { error: 'La moneda no corresponde al método de pago seleccionado' };
-    }
-    const amount = parsePositiveNumber(amountRaw, 'El monto del pago');
-    if ('error' in amount) return { error: amount.error };
-
-    const payment: DeliveryNotePaymentInput = {
-      method: methodRaw,
-      currency,
-      amountOriginal: amount.value,
-      referenceCode,
-    };
-    if (rateRaw) {
-      const rate = parsePositiveNumber(rateRaw, 'La tasa del pago');
-      if ('error' in rate) return { error: rate.error };
-      payment.exchangeRateUsed = rate.value;
-    } else if (currency === 'BS') {
-      return { error: 'La tasa del pago en BS es obligatoria y debe ser mayor a cero' };
-    }
-    payments.push(payment);
-  }
-
   const ivaRaw = String(formData.get('iva_rate') ?? '').trim();
   let ivaRate: number | undefined;
   if (ivaRaw) {
-    const parsed = parseFloat(ivaRaw);
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+    const parsed = parseStrictNumber(ivaRaw);
+    if (parsed === null || parsed < 0 || parsed > 100) {
       return { error: 'La alícuota de IVA debe estar entre 0 y 100' };
     }
     ivaRate = parsed;
   }
 
-  const resolved = await resolveSalesContext(CREATE_SALE_ROLES);
-  if ('error' in resolved) return { error: resolved.error };
+  const parsedPayments = parsePaymentsFromFormData(formData);
+  if ('error' in parsedPayments) {
+    return { error: parsedPayments.error };
+  }
+  const { payments } = parsedPayments;
+
+  const { data: catalogProducts, error: productsError } = await getProductsByIds(
+    resolved.supabase,
+    resolved.tenantId,
+    items.map((item) => item.productId)
+  );
+  if (productsError || !catalogProducts) {
+    console.error('[sales-action] Could not load products for total validation', productsError);
+    return { error: 'No se pudieron validar los productos de la venta. Intenta nuevamente.' };
+  }
+
+  const activeProductsById = new Map<string, number>();
+  for (const product of catalogProducts) {
+    if (product.is_active) {
+      activeProductsById.set(product.id, Number(product.price_usd));
+    }
+  }
+
+  let subtotalUsd = 0;
+  for (const item of items) {
+    const catalogPrice = activeProductsById.get(item.productId);
+    if (catalogPrice === undefined || !Number.isFinite(catalogPrice)) {
+      return { error: 'Uno o más productos no existen o están inactivos en este negocio' };
+    }
+    const effectiveUnitPrice = item.unitPriceUsd ?? catalogPrice;
+    const lineTotal = roundMoney(item.qty * effectiveUnitPrice);
+    subtotalUsd = roundMoney(subtotalUsd + lineTotal);
+  }
+
+  const effectiveIvaRate = ivaRate ?? 0;
+  const ivaUsd = roundMoney(subtotalUsd * (effectiveIvaRate / 100));
+  const saleTotalUsd = roundMoney(subtotalUsd + ivaUsd);
+
+  const reconciliation = reconcileCanonicalPayments(saleTotalUsd, payments);
+  if (!reconciliation.isValidCombination) {
+    return {
+      error:
+        reconciliation.errorMessage ??
+        'La combinación de pagos excede el total permitido de la venta.',
+    };
+  }
+  if (!reconciliation.isFullyPaid) {
+    return {
+      error: `Pago insuficiente. Total: ${reconciliation.totalUsdRequired.toFixed(2)} USD. Recibido: ${reconciliation.totalUsdPaid.toFixed(2)} USD.`,
+    };
+  }
 
   const { error } = await createDeliveryNote(resolved.supabase, resolved.tenantId, {
     customerId,
@@ -165,7 +391,9 @@ export async function createDeliveryNoteAction(
 
   if (error) {
     console.error('[sales-action] Could not create delivery note', error);
-    return { error: 'No se pudo emitir la nota de entrega. Intenta nuevamente.' };
+    return {
+      error: mapSupabaseError(error, 'No se pudo emitir la nota de entrega. Intenta nuevamente.').message,
+    };
   }
 
   revalidatePath('/ventas');
@@ -191,10 +419,17 @@ export async function voidDeliveryNoteAction(
   });
   if ('error' in resolved) return { error: resolved.error };
 
-  const { error } = await voidDeliveryNote(resolved.supabase, deliveryNoteId, voidReason);
+  const { error } = await voidDeliveryNote(
+    resolved.supabase,
+    resolved.tenantId,
+    deliveryNoteId,
+    voidReason
+  );
   if (error) {
     console.error('[sales-action] Could not void delivery note', error);
-    return { error: 'No se pudo anular la nota de entrega.' };
+    return {
+      error: mapSupabaseError(error, 'No se pudo anular la nota de entrega.').message,
+    };
   }
 
   revalidatePath('/ventas');
@@ -252,7 +487,9 @@ export async function registerDeliveryNoteRefundAction(
 
   if (error) {
     console.error('[sales-action] Could not register refund', error);
-    return { error: 'No se pudo registrar el reembolso.' };
+    return {
+      error: mapSupabaseError(error, 'No se pudo registrar el reembolso.').message,
+    };
   }
 
   revalidatePath('/ventas');

@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import {
   getCustomers,
   getDeliveryNotes,
+  getLatestExchangeRates,
   getProducts,
   type CustomerRow,
   type DeliveryNoteRow,
@@ -50,13 +51,22 @@ export default async function VentasPage() {
   }
 
   const canSell = Boolean(activeTenantId) && subscriptionActive;
-  const [{ data: notes }, { data: products }, { data: customers }] = await Promise.all([
-    activeTenantId
-      ? getDeliveryNotes(supabase, activeTenantId, { limit: 40 })
-      : Promise.resolve({ data: [] as DeliveryNoteListRow[] }),
-    canSell && activeTenantId ? getProducts(supabase, activeTenantId) : Promise.resolve({ data: [] as ProductRow[] }),
-    canSell && activeTenantId ? getCustomers(supabase, activeTenantId) : Promise.resolve({ data: [] as CustomerRow[] }),
-  ]);
+  const [{ data: notes }, { data: products }, { data: customers }, { data: latestRates }] =
+    await Promise.all([
+      activeTenantId
+        ? getDeliveryNotes(supabase, activeTenantId, { limit: 40 })
+        : Promise.resolve({ data: [] as DeliveryNoteListRow[] }),
+      canSell && activeTenantId ? getProducts(supabase, activeTenantId) : Promise.resolve({ data: [] as ProductRow[] }),
+      canSell && activeTenantId ? getCustomers(supabase, activeTenantId) : Promise.resolve({ data: [] as CustomerRow[] }),
+      canSell && activeTenantId
+        ? getLatestExchangeRates(supabase, activeTenantId)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+  const bcvRateRow = (latestRates ?? []).find(
+    (row) => row.currency_code === 'bcv_usd' && Number(row.rate_value) > 0
+  );
+  const defaultBcvRate = bcvRateRow ? Number(bcvRateRow.rate_value) : undefined;
 
   const deliveryNotes = (notes ?? []) as DeliveryNoteListRow[];
 
@@ -74,6 +84,7 @@ export default async function VentasPage() {
           products={products ?? []}
           customers={customers ?? []}
           defaultIva={defaultIva}
+          defaultBcvRate={defaultBcvRate}
         />
       ) : (
         <div className="rounded-lg border border-dashed border-amber-300 bg-amber-50 p-6 text-sm text-amber-900">

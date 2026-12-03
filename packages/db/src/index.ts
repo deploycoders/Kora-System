@@ -12,3 +12,4 @@ export * from './queries/sales';
 export * from './queries/cash-closures';
 export * from './queries/cash-register';
 export * from './queries/audit-logs';
+export * from './queries/reports';

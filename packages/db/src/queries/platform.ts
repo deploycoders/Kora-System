@@ -53,6 +53,7 @@ export type CreatePlatformTenantInput = {
   defaultIva?: number;
   startsAt?: string | null;
   notes?: string | null;
+  idempotencyKey?: string | null;
 };
 
 export type AssignSubscriptionInput = {
@@ -103,6 +104,17 @@ export async function getPlatformPlans(
   }
 
   return query;
+}
+
+export async function getPlatformPlanById(
+  client: AppSupabaseClient,
+  planId: string
+) {
+  return client
+    .from('plans')
+    .select('*')
+    .eq('id', planId)
+    .maybeSingle();
 }
 
 export function createPlatformPlan(
@@ -174,6 +186,17 @@ export async function getPlatformBillingOptions(
   }
 
   return query;
+}
+
+export async function getPlatformBillingOptionById(
+  client: AppSupabaseClient,
+  optionId: string
+) {
+  return client
+    .from('plan_billing_options')
+    .select('*')
+    .eq('id', optionId)
+    .maybeSingle();
 }
 
 export function createPlatformBillingOption(
@@ -248,6 +271,38 @@ export async function getPlatformTenants(
   return query;
 }
 
+export async function getPlatformTenantById(
+  client: AppSupabaseClient,
+  tenantId: string
+) {
+  return client
+    .from('tenants')
+    .select('id, name, rif, is_active, created_at, provisioning_idempotency_key')
+    .eq('id', tenantId)
+    .maybeSingle();
+}
+
+export async function getPlatformTenantByProvisioningKey(
+  client: AppSupabaseClient,
+  provisioningKey: string
+) {
+  return client
+    .from('tenants')
+    .select('id, name, rif, is_active, created_at, provisioning_idempotency_key')
+    .eq('provisioning_idempotency_key', provisioningKey)
+    .maybeSingle();
+}
+
+export async function getPlatformUserMemberships(
+  client: AppSupabaseClient,
+  userId: string
+) {
+  return client
+    .from('tenant_memberships')
+    .select('id, tenant_id, user_id, role, is_active')
+    .eq('user_id', userId);
+}
+
 export async function getPlatformTenantSubscriptions(
   client: AppSupabaseClient,
   tenantId: string
@@ -273,8 +328,23 @@ export function createPlatformTenant(
   if (input.defaultIva !== undefined) args.p_default_iva = input.defaultIva;
   if (input.startsAt) args.p_starts_at = input.startsAt;
   if (input.notes) args.p_notes = input.notes;
+  if (input.idempotencyKey) args.p_idempotency_key = input.idempotencyKey;
 
   return client.rpc('platform_create_tenant', args);
+}
+
+export function setPlatformTenantActive(
+  client: AppSupabaseClient,
+  tenantId: string,
+  isActive: boolean,
+  reason?: string | null
+) {
+  const args: Database['public']['Functions']['platform_set_tenant_active']['Args'] = {
+    p_tenant_id: tenantId,
+    p_is_active: isActive,
+  };
+  if (reason) args.p_reason = reason;
+  return client.rpc('platform_set_tenant_active', args);
 }
 
 export function assignPlatformSubscription(
@@ -324,6 +394,9 @@ export function setPlatformSubscriptionStatus(
 /* Auditoría global                                                           */
 /* -------------------------------------------------------------------------- */
 
+const SAFE_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export async function getPlatformAuditLogs(
   client: AppSupabaseClient,
   options: PlatformAuditLogListOptions = {}
@@ -337,7 +410,17 @@ export async function getPlatformAuditLogs(
     .limit(limit);
 
   if (options.tenantId) {
-    query = query.eq('tenant_id', options.tenantId);
+    const trimmedTenantId = options.tenantId.trim();
+    if (SAFE_UUID_RE.test(trimmedTenantId)) {
+      // Incluye eventos con tenant_id = X (tenant.created, subscription.*) y eventos
+      // de entidad tenant cuyo tenant_id sea NULL (tenant.activated/deactivated de 00013),
+      // manteniendo excluidos los eventos globales (plan.*, billing_option.*, platform_admin.*).
+      query = query.or(
+        `tenant_id.eq.${trimmedTenantId},and(entity_type.eq.tenant,entity_id.eq.${trimmedTenantId})`
+      );
+    } else {
+      query = query.eq('tenant_id', trimmedTenantId);
+    }
   }
 
   if (options.entityType) {

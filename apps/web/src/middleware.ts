@@ -40,12 +40,16 @@ export async function middleware(request: NextRequest) {
 
   const pathname = request.nextUrl.pathname;
   const isLoginPage = pathname === '/login';
+  const isActivateAccessPage =
+    pathname === '/activar-acceso' ||
+    pathname.startsWith('/activar-acceso/') ||
+    pathname === '/invitations/accept';
   const isSelectTenantPage = pathname === '/select-tenant';
   const isPlatformRoute = pathname.startsWith('/platform');
-  // Excluir rutas API y de auth de la lógica de redirección de páginas
+  // Excluir rutas API, activación de acceso y auth de la lógica de redirección de páginas
   const isApiRoute = pathname.startsWith('/api');
   const isAuthCallback = pathname.startsWith('/auth');
-  const isPublic = isLoginPage || isAuthCallback || isApiRoute;
+  const isPublic = isLoginPage || isActivateAccessPage || isAuthCallback || isApiRoute;
 
   // Sin sesión: redirigir a /login (excepto rutas públicas)
   if (!user && !isPublic) {

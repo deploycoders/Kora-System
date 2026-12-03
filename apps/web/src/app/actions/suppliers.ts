@@ -4,7 +4,7 @@ import { cookies } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { createClient } from '@/lib/supabase/server';
 import { requireTenantRole } from '@/lib/permissions/authorize';
-import { toBackendError } from '@/lib/errors/backend-error';
+import { mapSupabaseError, toBackendError } from '@/lib/errors/backend-error';
 import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
 import { createSupplier, setSupplierActive, updateSupplier, type SupplierInput } from '@kora/db';
 
@@ -38,7 +38,9 @@ async function finishSupplierWrite(result: Promise<{ error: unknown }>, operatio
   const { error } = await result;
   if (error) {
     console.error(`[supplier-action] ${operation} failed`, error);
-    return { error: 'No se pudo guardar el proveedor. Intenta nuevamente.' };
+    return {
+      error: mapSupabaseError(error, 'No se pudo guardar el proveedor. Intenta nuevamente.').message,
+    };
   }
   revalidatePath('/proveedores');
   revalidatePath('/inventario');

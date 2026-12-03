@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useActionState } from 'react';
 import { loginAction } from '@/app/actions/auth';
 
@@ -63,6 +64,13 @@ export default function LoginPage() {
             {isPending ? 'Verificando...' : 'Iniciar Sesión'}
           </button>
         </form>
+
+        <div className="mt-6 border-t border-slate-100 pt-4 text-center text-xs text-slate-500">
+          ¿Recibiste un código de activación de un negocio?{' '}
+          <Link href="/activar-acceso" className="font-medium text-slate-800 underline hover:text-slate-900">
+            Activar acceso
+          </Link>
+        </div>
       </div>
     </main>
   );

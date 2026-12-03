@@ -213,10 +213,12 @@ export async function createDeliveryNote(
 
 export async function voidDeliveryNote(
   client: AppSupabaseClient,
+  tenantId: string,
   deliveryNoteId: string,
   voidReason: string
 ) {
   const args: Database['public']['Functions']['void_delivery_note']['Args'] = {
+    p_tenant_id: tenantId,
     p_delivery_note_id: deliveryNoteId,
     p_void_reason: voidReason,
   };

@@ -1,5 +1,5 @@
 import type { AppSupabaseClient } from '../client/server';
-import type { Database } from '../types/database';
+import type { Database, ProductRow } from '../types/database';
 
 export const INVENTORY_MOVEMENT_TYPES = [
   'purchase_in',
@@ -24,6 +24,7 @@ export type ManualInventoryMovementType = (typeof MANUAL_INVENTORY_MOVEMENT_TYPE
 export type ProductListOptions = {
   activeOnly?: boolean;
   search?: string;
+  categoryId?: string | null;
 };
 
 export type InventoryMovementListOptions = {
@@ -40,6 +41,7 @@ export type CreateProductInput = {
   priceUsd?: number;
   minStockAlert?: number;
   quantityDecimals?: number;
+  categoryId?: string | null;
 };
 
 export type UpdateProductInput = {
@@ -51,6 +53,18 @@ export type UpdateProductInput = {
   priceUsd: number;
   minStockAlert: number;
   quantityDecimals: number;
+  categoryId?: string | null;
+};
+
+export type CreateProductCategoryInput = {
+  name: string;
+  description?: string | null;
+};
+
+export type UpdateProductCategoryInput = {
+  categoryId: string;
+  name: string;
+  description?: string | null;
 };
 
 export type RegisterInventoryMovementInput = {
@@ -84,6 +98,12 @@ export async function getProducts(
     query = query.eq('is_active', true);
   }
 
+  if (options.categoryId === null) {
+    query = query.is('category_id', null);
+  } else if (options.categoryId) {
+    query = query.eq('category_id', options.categoryId);
+  }
+
   if (options.search) {
     const term = sanitizeSearchTerm(options.search);
     if (term) {
@@ -92,6 +112,57 @@ export async function getProducts(
   }
 
   return query;
+}
+
+export async function getProductCategories(client: AppSupabaseClient, tenantId: string) {
+  return client
+    .from('product_categories')
+    .select('*')
+    .eq('tenant_id', tenantId)
+    .order('name', { ascending: true });
+}
+
+export async function createProductCategory(
+  client: AppSupabaseClient,
+  tenantId: string,
+  input: CreateProductCategoryInput
+) {
+  const args: Database['public']['Functions']['create_product_category']['Args'] = {
+    p_tenant_id: tenantId,
+    p_name: input.name,
+  };
+  if (input.description !== undefined) {
+    args.p_description = input.description;
+  }
+  return client.rpc('create_product_category', args);
+}
+
+export async function updateProductCategory(
+  client: AppSupabaseClient,
+  tenantId: string,
+  input: UpdateProductCategoryInput
+) {
+  const args: Database['public']['Functions']['update_product_category']['Args'] = {
+    p_tenant_id: tenantId,
+    p_category_id: input.categoryId,
+    p_name: input.name,
+  };
+  if (input.description !== undefined) {
+    args.p_description = input.description;
+  }
+  return client.rpc('update_product_category', args);
+}
+
+export async function deleteProductCategory(
+  client: AppSupabaseClient,
+  tenantId: string,
+  categoryId: string
+) {
+  const args: Database['public']['Functions']['delete_product_category']['Args'] = {
+    p_tenant_id: tenantId,
+    p_category_id: categoryId,
+  };
+  return client.rpc('delete_product_category', args);
 }
 
 /**
@@ -116,6 +187,29 @@ export async function getProductById(
     .eq('tenant_id', tenantId)
     .eq('id', productId)
     .maybeSingle();
+}
+
+export type ProductPricingSummary = Pick<ProductRow, 'id' | 'name' | 'price_usd' | 'is_active'>;
+
+export async function getProductsByIds(
+  client: AppSupabaseClient,
+  tenantId: string,
+  productIds: string[]
+): Promise<{ data: ProductPricingSummary[] | null; error: unknown }> {
+  if (productIds.length === 0) {
+    return { data: [], error: null };
+  }
+
+  const { data, error } = await client
+    .from('products')
+    .select('id, name, price_usd, is_active')
+    .eq('tenant_id', tenantId)
+    .in('id', productIds);
+
+  return {
+    data: (data as ProductPricingSummary[] | null) ?? null,
+    error,
+  };
 }
 
 /**
@@ -189,6 +283,7 @@ export async function createProduct(
   if (input.priceUsd !== undefined) args.p_price_usd = input.priceUsd;
   if (input.minStockAlert !== undefined) args.p_min_stock_alert = input.minStockAlert;
   if (input.quantityDecimals !== undefined) args.p_quantity_decimals = input.quantityDecimals;
+  if (input.categoryId !== undefined) args.p_category_id = input.categoryId;
 
   return client.rpc('create_product', args);
 }
@@ -209,6 +304,7 @@ export async function updateProduct(
     p_min_stock_alert: input.minStockAlert,
     p_quantity_decimals: input.quantityDecimals,
   };
+  if (input.categoryId !== undefined) args.p_category_id = input.categoryId;
 
   return client.rpc('update_product', args);
 }

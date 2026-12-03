@@ -4,7 +4,6 @@ import {
   getUserMembershipInTenant,
   type AppRole,
   type AppSupabaseClient,
-  type Tenant,
   type TenantMembershipWithTenant,
   type TenantSubscription,
 } from '@kora/db';
@@ -12,7 +11,7 @@ import type { AuthenticatedUser } from '@/lib/auth/session';
 import { BackendError } from '@/lib/errors/backend-error';
 
 export type TenantContext = {
-  tenant: Tenant;
+  tenant: NonNullable<TenantMembershipWithTenant['tenants']>;
   membership: TenantMembershipWithTenant;
   subscription: TenantSubscription | null;
   /**

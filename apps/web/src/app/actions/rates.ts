@@ -9,7 +9,7 @@ import {
   type SqlExchangeRateCode,
 } from '@kora/db';
 import { requireTenantRole } from '@/lib/permissions/authorize';
-import { toBackendError } from '@/lib/errors/backend-error';
+import { mapSupabaseError, toBackendError } from '@/lib/errors/backend-error';
 import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
 
 export type CreateRateState = {
@@ -68,7 +68,9 @@ export async function createExchangeRateAction(
 
   if (insertError) {
     console.error('[rate-action] Could not create exchange rate', insertError);
-    return { error: 'No se pudo guardar la tasa. Intenta nuevamente.' };
+    return {
+      error: mapSupabaseError(insertError, 'No se pudo guardar la tasa. Intenta nuevamente.').message,
+    };
   }
 
   revalidatePath('/tasas');

@@ -271,5 +271,56 @@ Conforme a la restricción adicional (*"No crear todavía el primer `platform_ad
 - **Base de ingeniería y esquema (`PASS`):** El monorepo compila limpiamente (`check-types` 3/3 `PASS`, `@kora/db` 19/19 `PASS`, `@kora/domain` 7/7 `PASS`, `next build` `PASS`), el esquema `00001`–`00009` en staging mantiene integridad total y la protección HTTP sin sesión de las 13 rutas privadas y los 8 endpoints `GET /api/*` funciona correctamente en vivo.
 - **Motivos de `NOT READY`:**
   1. ~~**Bloqueo crítico de entorno (`BLK-01`):**~~ **Resuelto (`PASS`, `2026-12-01`)** — `/auth/v1/settings` en `cnezjenbqwmljvnndjhx` responde `HTTP 200` para `.env` y `apps/web/.env.local`.
-  2. **Bloqueo alto de datos/bootstrap (`BLK-02`):** Falta aprobar y ejecutar el bootstrap del primer `platform_admin` en staging para aprovisionar cuentas y tenants de prueba y re-ejecutar en vivo las Fases B–F.
-  3. **Defectos de aplicación (`DEF-01` HIGH y `DEF-02` MEDIUM):** Remediados en código y verificados con 23 tests unitarios + 13 pruebas HTTP en vivo en `docs/audits/defect-remediation-report.md`; queda pendiente su validación E2E con sesiones reales en staging una vez desbloqueado `BLK-02`.
+  2. ~~**Bloqueo alto de datos/bootstrap (`BLK-02`):**~~ **Resuelto (`PASS`, `2026-12-01`)** — `qa-platform-admin@kora-staging.example.com` creado, confirmado y promovido a `public.platform_admins` con auditoría registrada.
+  3. **Defectos de aplicación (`DEF-01` HIGH y `DEF-02` MEDIUM):** Remediados en código y verificados con 23 tests unitarios + 13 pruebas HTTP en vivo en `docs/audits/defect-remediation-report.md`.
+  4. ~~**Bloqueo de ejecución autenticada (`BLK-03`, Fase 3.12):**~~ **Resuelto (`PASS`, `2026-12-01`)** — Validación manual autenticada de B + D completada por el usuario y documentada en la Sección 14 junto con la auditoría de Fase C.
+
+---
+
+## 14. Fase 3.12 / 3.13 — Validación autenticada inicial de staging (B + D) y Auditoría Multi-Tenant (Fase C)
+
+**Fecha de actualización:** `2026-12-01`  
+**Proyecto verificado (`supabase-staging/get_project_url`):** `https://cnezjenbqwmljvnndjhx.supabase.co` (`cnezjenbqwmljvnndjhx`, `kora-pos-staging`)  
+**Alcance:** Cierre documentado de Fase B (Autenticación real) y Fase D (Panel global `/platform` en solo lectura) + Auditoría de aislamiento multi-tenant (Fase C, solo lectura y pruebas unitarias). Sin iniciar Fases E ni F; sin crear tenants/usuarios de prueba; sin escrituras SQL/RPC ni cambios de lógica de producción, `.env` o Git.
+
+### 14.1 Estado de `BLK-03` y verificación de proyecto
+
+| Elemento | Tipo de verificación | Resultado | Detalle |
+|---|---|---|---|
+| Identidad de staging (`supabase-staging/get_project_url`) | Real contra `supabase-staging` | **`PASS`** | Confirmado `https://cnezjenbqwmljvnndjhx.supabase.co` (`cnezjenbqwmljvnndjhx`). |
+| Entorno `.env` y `apps/web/.env.local` | Inspección local (sin valores) | **`PASS`** | Ambos apuntan exclusivamente a `cnezjenbqwmljvnndjhx` (`0` overrides de proceso). |
+| Cuenta `qa-platform-admin@kora-staging.example.com` | SQL solo lectura en staging | **`PASS`** | `fc95d7ca-f8ae-47d4-9372-c59958bfe37b`, `email_confirmed = true`, `has_profile = true`, `platform_admins = 1`, `bootstrap_audit_count = 1`. |
+| **`BLK-03` (acceso autenticado a `qa-platform-admin`)** | **RESUELTO** (`2026-12-01`) | **`PASS`** | El propietario restableció el acceso y completó la validación manual autenticada de Fase B y Fase D en staging. |
+
+### 14.2 Matriz de pruebas de Fase B y Fase D (diferenciando origen de evidencia)
+
+| Comprobación | Origen de evidencia | Resultado | Detalle |
+|---|---|---|---|
+| **B.1 — Login con `qa-platform-admin@kora-staging.example.com`** | Prueba manual autenticada confirmada por el usuario | **`PASS`** | Inicio de sesión real satisfactorio contra `kora-pos-staging`. |
+| **B.2 — Persistencia de sesión después de recargar** | Prueba manual autenticada confirmada por el usuario | **`PASS`** | Sesión conservada correctamente tras recargar la aplicación. |
+| **B.3 — Acceso a `/platform`** | Prueba manual autenticada confirmada por el usuario | **`PASS`** | Acceso satisfactorio al panel global `platform_admin`. |
+| **B.4 — Ausencia de redirección incorrecta a `/select-tenant`** | Prueba manual autenticada confirmada por el usuario | **`PASS`** | El `platform_admin` ingresó a `/platform` sin ser redirigido a `/select-tenant`. |
+| **B.5 — Protección de rutas privadas sin sesión** | Prueba HTTP automatizada local (`next start`) + manual post-logout | **`PASS`** | `13/13` rutas privadas → `307 /login`; `8/8` `GET /api/*` y `12/12` mutadores `DEF-02` → `401 UNAUTHENTICATED`; `POST /api/select-tenant` → `307 /login`. |
+| **B.6 — Cierre de sesión y protección posterior** | Prueba manual autenticada confirmada por el usuario | **`PASS`** | Cierre de sesión correcto y protección posterior de rutas privadas verificada. |
+| **D.1 — Visualización de `/platform`** | Prueba manual autenticada confirmada por el usuario | **`PASS`** | Panel principal cargado correctamente en modo solo lectura. |
+| **D.2 — Visualización de `/platform/plans`** | Prueba manual autenticada confirmada por el usuario | **`PASS`** | Vista de planes y opciones de facturación cargada correctamente sin errores. |
+| **D.3 — Visualización de `/platform/tenants`** | Prueba manual autenticada confirmada por el usuario | **`PASS`** | Vista de negocios cargada correctamente (confirma en vivo la política `00009` `tenants_select_platform_admin`). |
+| **D.4 — Visualización de `/platform/subscriptions`** | Prueba manual autenticada confirmada por el usuario | **`PASS`** | Vista de suscripciones cargada correctamente sin errores. |
+| **D.5 — Visualización de `/platform/audit`** | Prueba manual autenticada confirmada por el usuario | **`PASS`** | Vista de auditoría global cargada correctamente en modo solo lectura. |
+| **D.6 — Bloqueo de usuario autenticado NO `platform_admin`** | Pruebas automatizadas (`pnpm --filter web test`) + inspección de código + SQL solo lectura (`pg_policies`) | **`PASS`** *(automatizado / SQL)* · **`NOT TESTED`** *(sin 2.º usuario real)* | `pnpm --filter web test` (`28/28 PASS`) valida `403 FORBIDDEN` en `GET`/`POST`/`PATCH` de `/api/platform/*` para usuario autenticado no-admin; `PlatformLayout`, `actions/platform.ts` y `pg_policies` en `kora-pos-staging` exigen `is_platform_admin()`. |
+
+*(Nota de rigor: las comprobaciones B.1–B.4, B.6 y D.1–D.5 corresponden a pruebas manuales autenticadas confirmadas por el usuario; no se capturaron ni se inventan trazas HTTP internas ni payloads de respuesta de esa sesión manual.)*
+
+### 14.3 Resumen de Fase C — Auditoría de aislamiento multi-tenant
+
+Informe detallado en `docs/audits/tenant-isolation-validation-report.md`.
+
+- **SQL solo lectura en `kora-pos-staging`:** verificadas `21/21` tablas con RLS habilitado, `22` políticas `SELECT TO authenticated`, `6/6` vistas `security_invoker=true`, `49/49` funciones con `search_path` fijo y `0` grants de escritura para `PUBLIC`/`anon`/`authenticated`/`service_role`.
+- **Pruebas automatizadas locales (mocks — no sustituyen dos tenants reales):** `pnpm --filter web test` (`28/28 PASS`, incluidas 5 nuevas pruebas de aislamiento/RBAC en `apps/web/test/tenant-isolation-rbac.test.mjs`), `pnpm --filter @kora/db test` (`19/19 PASS`), `pnpm --filter @kora/domain test` (`7/7 PASS`), `pnpm -r run check-types` (`3/3 PASS`).
+- **Hallazgos de Fase C:** `0 CRITICAL`, `0 HIGH`, `1 MEDIUM` (`ISO-01`: `voidDeliveryNoteAction` / `void_delivery_note` no contrasta `delivery_note_id` contra `resolved.tenantId` para usuarios `owner`/`admin` en múltiples tenants), `4 LOW` (`ISO-02` oráculo menor UUID/lock en `void_delivery_note`; `ISO-03` defensa en profundidad en `page.tsx` de `/platform` y `DashboardLayout`; `ISO-04` validación UUID previa en actions; `ISO-05` orden Zod vs. auth en `actions/platform.ts`).
+- **Limitación pendiente:** las pruebas cruzadas reales en vivo entre **dos tenants reales (Tenant A vs. Tenant B)** no se ejecutaron aún porque la creación de tenants y usuarios de prueba está fuera del alcance de esta fase.
+
+### 14.4 Veredicto de Fase 3.13
+
+- **Fase B + Fase D (solo lectura):** **`PASS`** (`BLK-03` resuelto; validación autenticada manual confirmada + verificaciones automatizadas y SQL en verde).
+- **Fase C (Aislamiento multi-tenant):** **`PASS WITH FINDINGS`** (`0 CRITICAL`, `0 HIGH`, `1 MEDIUM` `ISO-01`, `4 LOW`; pendiente validación cruzada real con dos tenants una vez autorizada la creación de datos de prueba).

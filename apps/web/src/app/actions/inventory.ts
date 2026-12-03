@@ -2,12 +2,16 @@
 
 import { cookies } from 'next/headers';
 import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import {
   createProduct,
+  createProductCategory,
+  deleteProductCategory,
   registerInventoryMovement,
   setProductActive,
   updateProduct,
+  updateProductCategory,
   type ManualInventoryMovementType,
   MANUAL_INVENTORY_MOVEMENT_TYPES,
 } from '@kora/db';
@@ -21,6 +25,7 @@ export type InventoryActionState = {
 };
 
 const INVENTORY_ROLES = ['owner', 'admin', 'almacen'] as const;
+const uuidSchema = z.string().uuid();
 
 function isManualMovementType(value: string): value is ManualInventoryMovementType {
   return (MANUAL_INVENTORY_MOVEMENT_TYPES as readonly string[]).includes(value);
@@ -62,10 +67,126 @@ function parseNonNegativeNumber(raw: FormDataEntryValue | null, label: string) {
   return { value };
 }
 
+function parseOptionalCategoryId(
+  formData: FormData
+): { categoryId: string | null | undefined } | { error: string } {
+  if (!formData.has('category_id')) {
+    return { categoryId: undefined };
+  }
+  const raw = String(formData.get('category_id') ?? '').trim();
+  if (!raw) {
+    return { categoryId: null };
+  }
+  if (!uuidSchema.safeParse(raw).success) {
+    return { error: 'Identificador de categoría inválido' };
+  }
+  return { categoryId: raw };
+}
+
+export async function createProductCategoryAction(
+  _prevState: InventoryActionState | null,
+  formData: FormData
+): Promise<InventoryActionState> {
+  const resolved = await resolveInventoryContext();
+  if ('error' in resolved) return { error: resolved.error };
+
+  const name = String(formData.get('name') ?? '').trim();
+  const description = String(formData.get('description') ?? '').trim() || null;
+
+  if (!name) {
+    return { error: 'El nombre de la categoría es obligatorio' };
+  }
+  if (name.length > 80) {
+    return { error: 'El nombre de la categoría no puede superar los 80 caracteres' };
+  }
+
+  const { error } = await createProductCategory(resolved.supabase, resolved.tenantId, {
+    name,
+    description,
+  });
+
+  if (error) {
+    console.error('[inventory-action] Could not create category', error);
+    const backendError = toBackendError(error);
+    return { error: backendError.message };
+  }
+
+  revalidatePath('/inventario');
+  return { success: true };
+}
+
+export async function updateProductCategoryAction(
+  _prevState: InventoryActionState | null,
+  formData: FormData
+): Promise<InventoryActionState> {
+  const resolved = await resolveInventoryContext();
+  if ('error' in resolved) return { error: resolved.error };
+
+  const categoryId = String(formData.get('category_id') ?? '').trim();
+  const name = String(formData.get('name') ?? '').trim();
+  const description = String(formData.get('description') ?? '').trim() || null;
+
+  if (!uuidSchema.safeParse(categoryId).success) {
+    return { error: 'Identificador de categoría inválido' };
+  }
+  if (!name) {
+    return { error: 'El nombre de la categoría es obligatorio' };
+  }
+  if (name.length > 80) {
+    return { error: 'El nombre de la categoría no puede superar los 80 caracteres' };
+  }
+
+  const { error } = await updateProductCategory(resolved.supabase, resolved.tenantId, {
+    categoryId,
+    name,
+    description,
+  });
+
+  if (error) {
+    console.error('[inventory-action] Could not update category', error);
+    const backendError = toBackendError(error);
+    return { error: backendError.message };
+  }
+
+  revalidatePath('/inventario');
+  return { success: true };
+}
+
+export async function deleteProductCategoryAction(
+  _prevState: InventoryActionState | null,
+  formData: FormData
+): Promise<InventoryActionState> {
+  const resolved = await resolveInventoryContext();
+  if ('error' in resolved) return { error: resolved.error };
+
+  const categoryId = String(formData.get('category_id') ?? '').trim();
+  if (!uuidSchema.safeParse(categoryId).success) {
+    return { error: 'Identificador de categoría inválido' };
+  }
+
+  const { error } = await deleteProductCategory(
+    resolved.supabase,
+    resolved.tenantId,
+    categoryId
+  );
+
+  if (error) {
+    console.error('[inventory-action] Could not delete category', error);
+    const backendError = toBackendError(error);
+    return { error: backendError.message };
+  }
+
+  revalidatePath('/inventario');
+  return { success: true };
+}
+
 export async function createProductAction(
   _prevState: InventoryActionState | null,
   formData: FormData
 ): Promise<InventoryActionState> {
+  const resolved = await resolveInventoryContext();
+  if ('error' in resolved) return { error: resolved.error };
+
   const name = String(formData.get('name') ?? '').trim();
   if (!name) {
     return { error: 'El nombre del producto es obligatorio' };
@@ -89,8 +210,8 @@ export async function createProductAction(
     return { error: 'Los decimales de cantidad deben estar entre 0 y 4' };
   }
 
-  const resolved = await resolveInventoryContext();
-  if ('error' in resolved) return { error: resolved.error };
+  const parsedCategory = parseOptionalCategoryId(formData);
+  if ('error' in parsedCategory) return { error: parsedCategory.error };
 
   const { error } = await createProduct(resolved.supabase, resolved.tenantId, {
     name,
@@ -100,11 +221,13 @@ export async function createProductAction(
     priceUsd: price.value,
     minStockAlert: minStock.value,
     quantityDecimals,
+    categoryId: parsedCategory.categoryId,
   });
 
   if (error) {
     console.error('[inventory-action] Could not create product', error);
-    return { error: 'No se pudo crear el producto. Intenta nuevamente.' };
+    const backendError = toBackendError(error);
+    return { error: backendError.message };
   }
 
   revalidatePath('/inventario');
@@ -116,9 +239,12 @@ export async function updateProductAction(
   _prevState: InventoryActionState | null,
   formData: FormData
 ): Promise<InventoryActionState> {
+  const resolved = await resolveInventoryContext();
+  if ('error' in resolved) return { error: resolved.error };
+
   const productId = String(formData.get('product_id') ?? '').trim();
   const name = String(formData.get('name') ?? '').trim();
-  if (!productId || !name) {
+  if (!uuidSchema.safeParse(productId).success || !name) {
     return { error: 'Faltan el identificador o el nombre del producto' };
   }
 
@@ -143,8 +269,8 @@ export async function updateProductAction(
     return { error: 'Los decimales de cantidad deben estar entre 0 y 4' };
   }
 
-  const resolved = await resolveInventoryContext();
-  if ('error' in resolved) return { error: resolved.error };
+  const parsedCategory = parseOptionalCategoryId(formData);
+  if ('error' in parsedCategory) return { error: parsedCategory.error };
 
   const { error } = await updateProduct(resolved.supabase, resolved.tenantId, {
     productId,
@@ -155,11 +281,13 @@ export async function updateProductAction(
     priceUsd: price.value,
     minStockAlert: minStock.value,
     quantityDecimals,
+    categoryId: parsedCategory.categoryId,
   });
 
   if (error) {
     console.error('[inventory-action] Could not update product', error);
-    return { error: 'No se pudo actualizar el producto. Intenta nuevamente.' };
+    const backendError = toBackendError(error);
+    return { error: backendError.message };
   }
 
   revalidatePath('/inventario');
@@ -170,15 +298,15 @@ export async function setProductActiveAction(
   _prevState: InventoryActionState | null,
   formData: FormData
 ): Promise<InventoryActionState> {
+  const resolved = await resolveInventoryContext();
+  if ('error' in resolved) return { error: resolved.error };
+
   const productId = String(formData.get('product_id') ?? '').trim();
   const activeRaw = String(formData.get('is_active') ?? '');
-  if (!productId || !['true', 'false'].includes(activeRaw)) {
+  if (!uuidSchema.safeParse(productId).success || !['true', 'false'].includes(activeRaw)) {
     return { error: 'Identificador y estado válido del producto son obligatorios' };
   }
   const isActive = activeRaw === 'true';
-
-  const resolved = await resolveInventoryContext();
-  if ('error' in resolved) return { error: resolved.error };
 
   const { error } = await setProductActive(
     resolved.supabase,
@@ -189,7 +317,8 @@ export async function setProductActiveAction(
 
   if (error) {
     console.error('[inventory-action] Could not change product status', error);
-    return { error: 'No se pudo cambiar el estado del producto.' };
+    const backendError = toBackendError(error);
+    return { error: backendError.message };
   }
 
   revalidatePath('/inventario');
@@ -201,13 +330,19 @@ export async function registerInventoryMovementAction(
   _prevState: InventoryActionState | null,
   formData: FormData
 ): Promise<InventoryActionState> {
+  const resolved = await resolveInventoryContext();
+  if ('error' in resolved) return { error: resolved.error };
+
   const productId = String(formData.get('product_id') ?? '').trim();
   const movementType = String(formData.get('movement_type') ?? '').trim();
   const notes = String(formData.get('notes') ?? '').trim() || null;
   const supplierId = String(formData.get('supplier_id') ?? '').trim() || null;
 
-  if (!productId) {
-    return { error: 'Debes seleccionar un producto' };
+  if (!uuidSchema.safeParse(productId).success) {
+    return { error: 'Debes seleccionar un producto válido' };
+  }
+  if (supplierId && !uuidSchema.safeParse(supplierId).success) {
+    return { error: 'Identificador de proveedor inválido' };
   }
   if (!isManualMovementType(movementType)) {
     return { error: 'El tipo de movimiento no es válido para registro manual' };
@@ -234,9 +369,6 @@ export async function registerInventoryMovementAction(
     unitCostUsd = parsed.value;
   }
 
-  const resolved = await resolveInventoryContext();
-  if ('error' in resolved) return { error: resolved.error };
-
   const { error } = await registerInventoryMovement(resolved.supabase, resolved.tenantId, {
     productId,
     movementType,
@@ -248,7 +380,8 @@ export async function registerInventoryMovementAction(
 
   if (error) {
     console.error('[inventory-action] Could not register movement', error);
-    return { error: 'No se pudo registrar el movimiento de inventario.' };
+    const backendError = toBackendError(error);
+    return { error: backendError.message };
   }
 
   revalidatePath('/inventario');

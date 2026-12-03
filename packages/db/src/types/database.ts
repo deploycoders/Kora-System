@@ -39,6 +39,7 @@ export type PaymentMethod =
 
 export type TenantRow = Database['public']['Tables']['tenants']['Row'];
 export type ProfileRow = Database['public']['Tables']['profiles']['Row'];
+export type ProductCategoryRow = Database['public']['Tables']['product_categories']['Row'];
 export type ProductRow = Database['public']['Tables']['products']['Row'];
 export type InventoryMovementRow = Database['public']['Tables']['inventory_movements']['Row'];
 export type ProductStockAlertRow = Database['public']['Views']['product_stock_alerts']['Row'];

@@ -17,7 +17,11 @@ const navigationLinks = [
   { href: '/inventario', label: 'Inventario' },
   { href: '/clientes', label: 'Clientes' },
   { href: '/caja', label: 'Cierre de Caja' },
+  { href: '/reportes', label: 'Reportes' },
+  { href: '/equipo', label: 'Equipo' },
   { href: '/bitacora', label: 'Bitácora' },
+  { href: '/configuracion', label: 'Configuración' },
+  { href: '/perfil', label: 'Mi Perfil' },
 ];
 
 export default async function DashboardLayout({

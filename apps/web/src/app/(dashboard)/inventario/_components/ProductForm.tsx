@@ -2,8 +2,13 @@
 
 import { useActionState, useEffect, useRef } from 'react';
 import { createProductAction, type InventoryActionState } from '@/app/actions/inventory';
+import type { ProductCategoryRow } from '@kora/db';
 
-export default function ProductForm() {
+export default function ProductForm({
+  categories = [],
+}: {
+  categories?: ProductCategoryRow[];
+}) {
   const [state, formAction, isPending] = useActionState<InventoryActionState, FormData>(
     async (_prevState, formData) => createProductAction(_prevState, formData),
     {}
@@ -47,6 +52,24 @@ export default function ProductForm() {
             required
             className="w-full rounded border border-slate-300 px-3 py-2 text-xs text-slate-900"
           />
+        </div>
+        <div className="sm:col-span-2">
+          <label className="block text-xs font-medium text-slate-700 mb-1" htmlFor="category_id">
+            Categoría
+          </label>
+          <select
+            id="category_id"
+            name="category_id"
+            defaultValue=""
+            className="w-full rounded border border-slate-300 px-3 py-2 text-xs text-slate-900"
+          >
+            <option value="">Sin categoría</option>
+            {categories.map((category) => (
+              <option key={category.id} value={category.id}>
+                {category.name}
+              </option>
+            ))}
+          </select>
         </div>
         <div>
           <label className="block text-xs font-medium text-slate-700 mb-1" htmlFor="sku">

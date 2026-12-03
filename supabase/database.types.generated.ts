@@ -912,8 +912,44 @@ export type Database = {
           },
         ]
       }
+      product_categories: {
+        Row: {
+          created_at: string
+          description: string | null
+          id: string
+          name: string
+          tenant_id: string
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          description?: string | null
+          id?: string
+          name: string
+          tenant_id: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          description?: string | null
+          id?: string
+          name?: string
+          tenant_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "product_categories_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       products: {
         Row: {
+          category_id: string | null
           cost_usd: number
           created_at: string
           id: string
@@ -929,6 +965,7 @@ export type Database = {
           updated_at: string
         }
         Insert: {
+          category_id?: string | null
           cost_usd?: number
           created_at?: string
           id?: string
@@ -944,6 +981,7 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          category_id?: string | null
           cost_usd?: number
           created_at?: string
           id?: string
@@ -959,6 +997,13 @@ export type Database = {
           updated_at?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "fk_products_tenant_category"
+            columns: ["tenant_id", "category_id"]
+            isOneToOne: false
+            referencedRelation: "product_categories"
+            referencedColumns: ["tenant_id", "id"]
+          },
           {
             foreignKeyName: "products_tenant_id_fkey"
             columns: ["tenant_id"]
@@ -1029,6 +1074,68 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "suppliers_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tenant_invitations: {
+        Row: {
+          accepted_at: string | null
+          accepted_by: string | null
+          activation_mode: string | null
+          created_at: string
+          delivery_channel: string
+          email: string
+          expires_at: string
+          id: string
+          invited_by: string | null
+          revoked_at: string | null
+          role: string
+          status: string
+          tenant_id: string
+          token_hash: string
+          updated_at: string
+        }
+        Insert: {
+          accepted_at?: string | null
+          accepted_by?: string | null
+          activation_mode?: string | null
+          created_at?: string
+          delivery_channel?: string
+          email: string
+          expires_at?: string
+          id?: string
+          invited_by?: string | null
+          revoked_at?: string | null
+          role: string
+          status?: string
+          tenant_id: string
+          token_hash: string
+          updated_at?: string
+        }
+        Update: {
+          accepted_at?: string | null
+          accepted_by?: string | null
+          activation_mode?: string | null
+          created_at?: string
+          delivery_channel?: string
+          email?: string
+          expires_at?: string
+          id?: string
+          invited_by?: string | null
+          revoked_at?: string | null
+          role?: string
+          status?: string
+          tenant_id?: string
+          token_hash?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tenant_invitations_tenant_id_fkey"
             columns: ["tenant_id"]
             isOneToOne: false
             referencedRelation: "tenants"
@@ -1202,6 +1309,7 @@ export type Database = {
           id: string
           is_active: boolean
           name: string
+          provisioning_idempotency_key: string | null
           rif: string | null
           updated_at: string
         }
@@ -1211,6 +1319,7 @@ export type Database = {
           id?: string
           is_active?: boolean
           name: string
+          provisioning_idempotency_key?: string | null
           rif?: string | null
           updated_at?: string
         }
@@ -1220,6 +1329,7 @@ export type Database = {
           id?: string
           is_active?: boolean
           name?: string
+          provisioning_idempotency_key?: string | null
           rif?: string | null
           updated_at?: string
         }
@@ -1442,6 +1552,15 @@ export type Database = {
           subscription_id: string
         }[]
       }
+      accept_tenant_invitation: {
+        Args: {
+          p_activation_mode?: string
+          p_full_name?: string | null
+          p_tenant_id?: string | null
+          p_token: string
+        }
+        Returns: string
+      }
       add_tenant_member: {
         Args: { p_role: string; p_tenant_id: string; p_user_id: string }
         Returns: string
@@ -1488,6 +1607,7 @@ export type Database = {
       }
       create_product: {
         Args: {
+          p_category_id?: string | null
           p_cost_usd?: number
           p_min_stock_alert?: number
           p_name: string
@@ -1498,6 +1618,30 @@ export type Database = {
           p_unit?: string
         }
         Returns: string
+      }
+      create_product_category: {
+        Args: {
+          p_description?: string | null
+          p_name: string
+          p_tenant_id: string
+        }
+        Returns: string
+      }
+      delete_product_category: {
+        Args: {
+          p_category_id: string
+          p_tenant_id: string
+        }
+        Returns: undefined
+      }
+      get_commercial_report: {
+        Args: {
+          p_from?: string | null
+          p_tenant_id: string
+          p_to?: string | null
+          p_top_limit?: number
+        }
+        Returns: Json
       }
       create_supplier: {
         Args: {
@@ -1577,6 +1721,7 @@ export type Database = {
         Args: {
           p_billing_option_id: string
           p_default_iva?: number
+          p_idempotency_key?: string
           p_name: string
           p_notes?: string
           p_owner_email: string
@@ -1603,6 +1748,10 @@ export type Database = {
       }
       platform_set_subscription_status: {
         Args: { p_new_status: string; p_reason?: string; p_tenant_id: string }
+        Returns: string
+      }
+      platform_set_tenant_active: {
+        Args: { p_is_active: boolean; p_reason?: string | null; p_tenant_id: string }
         Returns: string
       }
       platform_update_billing_option: {
@@ -1704,8 +1853,42 @@ export type Database = {
         Args: { p_feature_key: string; p_tenant_id: string }
         Returns: boolean
       }
+      create_tenant_invitation: {
+        Args: {
+          p_delivery_channel?: string
+          p_email: string
+          p_expires_in_days?: number
+          p_role: string
+          p_tenant_id: string
+        }
+        Returns: Json
+      }
+      get_my_invitation_activation_status: {
+        Args: { p_tenant_id?: string | null; p_token: string }
+        Returns: Json
+      }
+      inspect_tenant_invitation: {
+        Args: {
+          p_client_key?: string | null
+          p_code: string
+          p_tenant_id?: string | null
+        }
+        Returns: Json
+      }
+      reject_tenant_invitation: {
+        Args: { p_invitation_id: string }
+        Returns: string
+      }
+      revoke_tenant_invitation: {
+        Args: { p_invitation_id: string; p_tenant_id: string }
+        Returns: string
+      }
       transfer_tenant_ownership: {
         Args: { p_new_owner_user_id: string; p_tenant_id: string }
+        Returns: string
+      }
+      update_my_profile: {
+        Args: { p_full_name: string }
         Returns: string
       }
       update_customer: {
@@ -1723,6 +1906,7 @@ export type Database = {
       }
       update_product: {
         Args: {
+          p_category_id?: string | null
           p_cost_usd: number
           p_min_stock_alert: number
           p_name: string
@@ -1732,6 +1916,15 @@ export type Database = {
           p_sku: string
           p_tenant_id: string
           p_unit: string
+        }
+        Returns: string
+      }
+      update_product_category: {
+        Args: {
+          p_category_id: string
+          p_description?: string | null
+          p_name: string
+          p_tenant_id: string
         }
         Returns: string
       }
@@ -1764,7 +1957,11 @@ export type Database = {
         Returns: string
       }
       void_delivery_note: {
-        Args: { p_delivery_note_id: string; p_void_reason: string }
+        Args: {
+          p_delivery_note_id: string
+          p_tenant_id: string
+          p_void_reason: string
+        }
         Returns: undefined
       }
     }

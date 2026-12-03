@@ -5,24 +5,15 @@ import {
   getPlatformPlans,
   type Json,
 } from '@kora/db';
+import {
+  POS_BASIC_PLAN_FEATURES,
+  canonicalPlanFeaturesInputSchema,
+  validateCreatePlanMetadata,
+} from '@kora/domain';
 import { createClient } from '@/lib/supabase/server';
 import { requirePlatformAdmin } from '@/lib/permissions/authorize';
 import { BackendError, backendErrorResponse } from '@/lib/errors/backend-error';
 import { parseJsonBody } from '@/lib/http/parse-json';
-
-const createPlanBodySchema = z.object({
-  code: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .min(2)
-    .max(40)
-    .regex(/^[a-z0-9][a-z0-9_-]*$/),
-  name: z.string().trim().min(2).max(120),
-  description: z.string().trim().min(1).max(500),
-  maxUsers: z.number().int().min(1).max(10000),
-  features: z.record(z.unknown()).optional(),
-});
 
 export async function GET(request: Request) {
   try {
@@ -52,21 +43,50 @@ export async function GET(request: Request) {
   }
 }
 
+const createPlanRawObjectSchema = z
+  .object({
+    code: z.unknown(),
+    name: z.unknown(),
+    description: z.unknown(),
+    maxUsers: z.unknown(),
+    features: z.unknown().optional(),
+  })
+  .strict();
+
 export async function POST(request: Request) {
   try {
     const supabase = await createClient();
     await requirePlatformAdmin(supabase);
 
     const body = await parseJsonBody(request);
-    const parsed = createPlanBodySchema.safeParse(body);
-    if (!parsed.success) throw new BackendError('VALIDATION_ERROR');
+    const shapeParsed = createPlanRawObjectSchema.safeParse(body);
+    if (!shapeParsed.success) {
+      throw new BackendError('VALIDATION_ERROR', 'Los datos del plan no son válidos.');
+    }
+
+    const meta = validateCreatePlanMetadata(shapeParsed.data);
+    if (!meta.ok) {
+      throw new BackendError('VALIDATION_ERROR', meta.error);
+    }
+
+    let resolvedFeatures = { ...POS_BASIC_PLAN_FEATURES };
+    if (shapeParsed.data.features !== undefined) {
+      const featuresParsed = canonicalPlanFeaturesInputSchema.safeParse(shapeParsed.data.features);
+      if (!featuresParsed.success) {
+        throw new BackendError(
+          'VALIDATION_ERROR',
+          'Las funcionalidades del plan están mal configuradas.'
+        );
+      }
+      resolvedFeatures = featuresParsed.data;
+    }
 
     const { data, error } = await createPlatformPlan(supabase, {
-      code: parsed.data.code,
-      name: parsed.data.name,
-      description: parsed.data.description,
-      maxUsers: parsed.data.maxUsers,
-      features: (parsed.data.features ?? {}) as Json,
+      code: meta.data.code,
+      name: meta.data.name,
+      description: meta.data.description,
+      maxUsers: meta.data.maxUsers,
+      features: resolvedFeatures as Json,
     });
 
     if (error) throw new BackendError('SUPABASE_ERROR', undefined, { cause: error });

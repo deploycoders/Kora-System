@@ -1,20 +1,19 @@
 import { z } from 'zod';
 import { createPlatformBillingOption, getPlatformBillingOptions } from '@kora/db';
+import { validateCreateBillingOptionInput } from '@kora/domain';
 import { createClient } from '@/lib/supabase/server';
 import { requirePlatformAdmin } from '@/lib/permissions/authorize';
 import { BackendError, backendErrorResponse } from '@/lib/errors/backend-error';
 import { parseJsonBody } from '@/lib/http/parse-json';
 
-const createBillingOptionBodySchema = z.object({
-  planId: z.string().uuid(),
-  billingPeriod: z.enum(['monthly', 'quarterly', 'semiannual', 'annual']),
-  currencyCode: z
-    .string()
-    .trim()
-    .toUpperCase()
-    .regex(/^[A-Z0-9]{3,10}$/),
-  priceAmount: z.number().finite().nonnegative(),
-});
+const rawCreateBillingOptionBodySchema = z
+  .object({
+    planId: z.unknown(),
+    billingPeriod: z.unknown(),
+    currencyCode: z.unknown(),
+    priceAmount: z.unknown(),
+  })
+  .strict();
 
 export async function GET(request: Request) {
   try {
@@ -24,7 +23,7 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const planIdParam = searchParams.get('planId') ?? undefined;
     if (planIdParam && !z.string().uuid().safeParse(planIdParam).success) {
-      throw new BackendError('VALIDATION_ERROR');
+      throw new BackendError('VALIDATION_ERROR', 'El identificador del plan no es válido.');
     }
     const activeOnly = searchParams.get('activeOnly') === 'true';
 
@@ -43,10 +42,20 @@ export async function POST(request: Request) {
     await requirePlatformAdmin(supabase);
 
     const body = await parseJsonBody(request);
-    const parsed = createBillingOptionBodySchema.safeParse(body);
-    if (!parsed.success) throw new BackendError('VALIDATION_ERROR');
+    const shapeParsed = rawCreateBillingOptionBodySchema.safeParse(body);
+    if (!shapeParsed.success) {
+      throw new BackendError(
+        'VALIDATION_ERROR',
+        'Los datos de la opción de facturación no tienen un formato válido.'
+      );
+    }
 
-    const { data, error } = await createPlatformBillingOption(supabase, parsed.data);
+    const validated = validateCreateBillingOptionInput(shapeParsed.data);
+    if (!validated.ok) {
+      throw new BackendError('VALIDATION_ERROR', validated.error);
+    }
+
+    const { data, error } = await createPlatformBillingOption(supabase, validated.data);
     if (error) throw new BackendError('SUPABASE_ERROR', undefined, { cause: error });
 
     return Response.json({ data: { id: data } }, { status: 201 });

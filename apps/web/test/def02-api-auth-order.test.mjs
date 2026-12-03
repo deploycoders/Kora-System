@@ -189,8 +189,46 @@ for (const endpoint of PLATFORM_MUTATING_ENDPOINTS) {
     );
 
     // 3) Payload válido -> 201 / 200 y ejecución del RPC correspondiente
-    const okMock = createMockSupabase({ user: ADMIN_USER, isPlatformAdmin: true });
+    const okMock = createMockSupabase({
+      user: ADMIN_USER,
+      isPlatformAdmin: true,
+      plansById: {
+        [VALID_UUID_2]: {
+          id: VALID_UUID_2,
+          code: 'pro_qa',
+          name: 'Plan Pro QA',
+          is_active: true,
+          max_users: 10,
+        },
+      },
+      billingOptions: [
+        {
+          id: VALID_UUID_1,
+          plan_id: VALID_UUID_2,
+          billing_period: 'monthly',
+          duration_months: 1,
+          currency_code: 'USD',
+          price_amount: 29.99,
+          is_active: true,
+        },
+      ],
+    });
     testState.supabaseClient = okMock;
+    testState.authAdminGateway = {
+      async findAuthUsersByEmail(email) {
+        return {
+          ok: true,
+          users: [
+            {
+              id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+              email,
+              emailConfirmed: true,
+              pendingOwnerActivation: false,
+            },
+          ],
+        };
+      },
+    };
     const okSpy = spyRequest(endpoint.method, endpoint.url, JSON.stringify(endpoint.validPayload));
     const okRes = await endpoint.handler(okSpy.request);
     const okBody = await okRes.json();

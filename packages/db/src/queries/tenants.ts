@@ -35,6 +35,16 @@ export async function getCurrentProfile(client: AppSupabaseClient, userId: strin
 }
 
 /**
+ * Actualiza el nombre completo del usuario autenticado vía RPC SECURITY DEFINER.
+ */
+export async function updateMyProfile(client: AppSupabaseClient, fullName: string) {
+  const args: Database['public']['Functions']['update_my_profile']['Args'] = {
+    p_full_name: fullName,
+  };
+  return client.rpc('update_my_profile', args);
+}
+
+/**
  * Obtiene las membresías activas del usuario junto a la información del tenant
  */
 export async function getUserActiveTenants(
@@ -116,6 +126,29 @@ export async function getTenantById(client: AppSupabaseClient, tenantId: string)
     .select('*')
     .eq('id', tenantId)
     .single();
+}
+
+export type UpdateTenantSettingsInput = {
+  name: string;
+  rif?: string | null;
+  defaultIva: number;
+};
+
+/**
+ * Actualiza la configuración editable del negocio (nombre, RIF, IVA por defecto) vía RPC.
+ */
+export async function updateTenantSettings(
+  client: AppSupabaseClient,
+  tenantId: string,
+  input: UpdateTenantSettingsInput
+) {
+  const args: Database['public']['Functions']['update_tenant_settings']['Args'] = {
+    p_tenant_id: tenantId,
+    p_name: input.name,
+    p_rif: input.rif ?? '',
+    p_default_iva: input.defaultIva,
+  };
+  return client.rpc('update_tenant_settings', args);
 }
 
 /**

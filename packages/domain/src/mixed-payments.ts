@@ -1,5 +1,51 @@
 import { z } from 'zod';
-import { roundMoney } from './money';
+import { convertToUsd, roundMoney } from './money';
+
+export const CanonicalSqlPaymentMethodSchema = z.enum([
+  'cash_usd',
+  'cash_bs',
+  'pago_movil',
+  'transfer_bs',
+  'usdt',
+]);
+export type CanonicalSqlPaymentMethod = z.infer<typeof CanonicalSqlPaymentMethodSchema>;
+
+export const CanonicalSqlPaymentCurrencySchema = z.enum(['USD', 'BS', 'USDT']);
+export type CanonicalSqlPaymentCurrency = z.infer<typeof CanonicalSqlPaymentCurrencySchema>;
+
+export const CANONICAL_PAYMENT_METHOD_CURRENCY: Record<
+  CanonicalSqlPaymentMethod,
+  CanonicalSqlPaymentCurrency
+> = {
+  cash_usd: 'USD',
+  cash_bs: 'BS',
+  pago_movil: 'BS',
+  transfer_bs: 'BS',
+  usdt: 'USDT',
+};
+
+const SQL_TO_DOMAIN_PAYMENT_METHOD: Record<CanonicalSqlPaymentMethod, PaymentMethod> = {
+  cash_usd: 'CASH_USD',
+  cash_bs: 'CASH_VES',
+  pago_movil: 'PAGO_MOVIL',
+  transfer_bs: 'TRANSFER_VES',
+  usdt: 'USDT_BINANCE',
+};
+
+export interface CanonicalPaymentLineInput {
+  method: CanonicalSqlPaymentMethod;
+  currency: CanonicalSqlPaymentCurrency;
+  amountOriginal: number;
+  exchangeRateUsed?: number;
+  referenceCode?: string | null;
+}
+
+export interface CanonicalPaymentReconciliationResult extends PaymentCalculationResult {
+  lastCashUsd: number;
+  changeCurrency: CanonicalSqlPaymentCurrency | null;
+  changeAmountOriginal: number;
+  isLastCashSufficient: boolean;
+}
 
 export const CashPaymentMethodSchema = z.enum(['CASH_USD', 'CASH_VES']);
 export type CashPaymentMethod = z.infer<typeof CashPaymentMethodSchema>;
@@ -123,4 +169,130 @@ export function calculatePaymentBreakdown(
       totalElectronicUsd,
     };
   }
+}
+
+/**
+ * Reconcilia pagos en el contrato SQL canónico de PostgreSQL (`create_delivery_note`)
+ * reutilizando `calculatePaymentBreakdown` y añadiendo la regla exacta de vuelto en
+ * efectivo de PostgreSQL (el último pago en efectivo debe cubrir el cambio en su
+ * misma moneda y producir un importe físico > 0).
+ */
+export function reconcileCanonicalPayments(
+  totalUsdRequired: number,
+  payments: CanonicalPaymentLineInput[]
+): CanonicalPaymentReconciliationResult {
+  const splits: PaymentSplitItem[] = [];
+  let lastCashUsd = 0;
+  let lastCashCurrency: CanonicalSqlPaymentCurrency | null = null;
+  let lastCashRate: number | null = null;
+
+  for (const payment of payments) {
+    const expectedCurrency = CANONICAL_PAYMENT_METHOD_CURRENCY[payment.method];
+    if (!expectedCurrency || expectedCurrency !== payment.currency) {
+      throw new Error('La moneda no corresponde al método de pago seleccionado');
+    }
+    if (!Number.isFinite(payment.amountOriginal) || payment.amountOriginal <= 0) {
+      throw new Error('El monto de cada pago debe ser un número positivo');
+    }
+
+    const isUsdLike = payment.currency === 'USD' || payment.currency === 'USDT';
+    const rateUsed =
+      payment.exchangeRateUsed !== undefined
+        ? payment.exchangeRateUsed
+        : isUsdLike
+          ? 1
+          : Number.NaN;
+
+    if (!Number.isFinite(rateUsed) || rateUsed <= 0) {
+      throw new Error('La tasa del pago debe ser un número positivo');
+    }
+
+    const amountInUsd = isUsdLike
+      ? roundMoney(payment.amountOriginal)
+      : convertToUsd(payment.amountOriginal, rateUsed);
+
+    if (!Number.isFinite(amountInUsd) || amountInUsd <= 0) {
+      throw new Error('El equivalente en USD del pago debe ser mayor a cero');
+    }
+
+    const domainMethod = SQL_TO_DOMAIN_PAYMENT_METHOD[payment.method];
+    splits.push({
+      method: domainMethod,
+      amountInOriginalCurrency: payment.amountOriginal,
+      exchangeRateUsed: rateUsed,
+      amountInUsd,
+      reference: payment.referenceCode ?? undefined,
+    });
+
+    if (isCashPaymentMethod(domainMethod)) {
+      lastCashUsd = amountInUsd;
+      lastCashCurrency = payment.currency;
+      lastCashRate = rateUsed;
+    }
+  }
+
+  const breakdown = calculatePaymentBreakdown(totalUsdRequired, splits);
+
+  if (!breakdown.isValidCombination || !breakdown.isFullyPaid) {
+    return {
+      ...breakdown,
+      lastCashUsd,
+      changeCurrency: null,
+      changeAmountOriginal: 0,
+      isLastCashSufficient: false,
+    };
+  }
+
+  if (breakdown.changeUsd > 0) {
+    if (
+      breakdown.totalCashUsd < breakdown.changeUsd ||
+      lastCashUsd < breakdown.changeUsd ||
+      !lastCashCurrency ||
+      !lastCashRate
+    ) {
+      return {
+        ...breakdown,
+        isValidCombination: false,
+        lastCashUsd,
+        changeCurrency: null,
+        changeAmountOriginal: 0,
+        isLastCashSufficient: false,
+        errorMessage:
+          'El último pago en efectivo no es suficiente para entregar el cambio en su misma moneda',
+      };
+    }
+
+    const changeAmountOriginal =
+      lastCashCurrency === 'USD'
+        ? breakdown.changeUsd
+        : roundMoney(breakdown.changeUsd * lastCashRate);
+
+    if (changeAmountOriginal <= 0) {
+      return {
+        ...breakdown,
+        isValidCombination: false,
+        lastCashUsd,
+        changeCurrency: null,
+        changeAmountOriginal: 0,
+        isLastCashSufficient: false,
+        errorMessage: 'El importe físico del cambio debe ser mayor a cero',
+      };
+    }
+
+    return {
+      ...breakdown,
+      lastCashUsd,
+      changeCurrency: lastCashCurrency,
+      changeAmountOriginal,
+      isLastCashSufficient: true,
+    };
+  }
+
+  return {
+    ...breakdown,
+    lastCashUsd,
+    changeCurrency: null,
+    changeAmountOriginal: 0,
+    isLastCashSufficient: true,
+  };
 }

@@ -6,66 +6,47 @@ import {
   assignPlatformSubscription,
   createPlatformBillingOption,
   createPlatformPlan,
-  createPlatformTenant,
+  getPlatformBillingOptions,
+  getPlatformPlanById,
   replacePlatformSubscription,
   setPlatformBillingOptionActive,
   setPlatformPlanActive,
   setPlatformSubscriptionStatus,
+  setPlatformTenantActive,
   updatePlatformBillingOption,
   updatePlatformPlan,
+  type CreatedTenantInvitation,
   type Json,
 } from '@kora/db';
+import {
+  mergeCanonicalPlanFeatures,
+  parsePlanFeaturesFromFormEntries,
+  validateCreateBillingOptionInput,
+  validateCreatePlanMetadata,
+  validateUpdateBillingOptionInput,
+  validateUpdatePlanMetadata,
+} from '@kora/domain';
 import { createClient } from '@/lib/supabase/server';
 import { requirePlatformAdmin } from '@/lib/permissions/authorize';
-import { toBackendError } from '@/lib/errors/backend-error';
+import { mapSupabaseError, toBackendError } from '@/lib/errors/backend-error';
+import {
+  provisionPlatformTenantService,
+  type OwnerProvisioningMode,
+} from '@/lib/platform/tenant-provisioning-service';
 
 export type PlatformActionState = {
   success?: boolean;
   id?: string;
   error?: string;
+  warning?: string;
+  ownerMode?: OwnerProvisioningMode;
+  activation?: CreatedTenantInvitation | null;
+  recoveredRetry?: boolean;
+  partialActivationPending?: boolean;
 };
 
 const uuidSchema = z.string().uuid();
-const billingPeriodSchema = z.enum(['monthly', 'quarterly', 'semiannual', 'annual']);
-const billingCurrencySchema = z
-  .string()
-  .trim()
-  .toUpperCase()
-  .regex(/^[A-Z0-9]{3,10}$/);
 const subscriptionStatusValueSchema = z.enum(['active', 'suspended', 'cancelled']);
-
-const createPlanSchema = z.object({
-  code: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .min(2)
-    .max(40)
-    .regex(/^[a-z0-9][a-z0-9_-]*$/),
-  name: z.string().trim().min(2).max(120),
-  description: z.string().trim().min(1).max(500),
-  maxUsers: z.coerce.number().int().min(1).max(10000),
-});
-
-const updatePlanSchema = z.object({
-  planId: uuidSchema,
-  name: z.string().trim().min(2).max(120),
-  description: z.string().trim().min(1).max(500),
-  maxUsers: z.coerce.number().int().min(1).max(10000),
-});
-
-const createBillingOptionSchema = z.object({
-  planId: uuidSchema,
-  billingPeriod: billingPeriodSchema,
-  currencyCode: billingCurrencySchema,
-  priceAmount: z.coerce.number().finite().nonnegative(),
-});
-
-const updateBillingOptionSchema = z.object({
-  optionId: uuidSchema,
-  currencyCode: billingCurrencySchema,
-  priceAmount: z.coerce.number().finite().nonnegative(),
-});
 
 const createTenantSchema = z.object({
   name: z.string().trim().min(2).max(160),
@@ -75,6 +56,7 @@ const createTenantSchema = z.object({
   defaultIva: z.coerce.number().finite().min(0).max(100).optional(),
   startsAt: z.string().trim().optional(),
   notes: z.string().trim().max(500).optional(),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 
 const assignOrReplaceSubscriptionSchema = z.object({
@@ -90,20 +72,6 @@ const setSubscriptionStatusSchema = z.object({
   reason: z.string().trim().max(500).optional(),
 });
 
-function parseFeaturesJson(raw: FormDataEntryValue | null): { ok: true; value: Json } | { ok: false } {
-  const text = String(raw ?? '').trim();
-  if (!text) return { ok: true, value: {} };
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return { ok: true, value: parsed as Json };
-    }
-    return { ok: false };
-  } catch {
-    return { ok: false };
-  }
-}
-
 async function resolvePlatformAdminContext() {
   const supabase = await createClient();
   try {
@@ -118,16 +86,24 @@ async function resolvePlatformAdminContext() {
   }
 }
 
+function revalidatePlatformViews() {
+  revalidatePath('/platform', 'layout');
+  revalidatePath('/platform/plans');
+  revalidatePath('/platform/tenants');
+  revalidatePath('/platform/subscriptions');
+}
+
 async function completePlatformRpc(
   result: PromiseLike<{ data: string | null; error: unknown }>,
-  operation: string
+  operation: string,
+  fallbackMessage = 'No se pudo completar la operación. Verifica los datos y vuelve a intentar.'
 ): Promise<PlatformActionState> {
   const { data, error } = await result;
   if (error) {
     console.error(`[platform-action] ${operation} failed`, error);
-    return { error: 'No se pudo completar la operación. Verifica los datos y vuelve a intentar.' };
+    return { error: mapSupabaseError(error, fallbackMessage).message };
   }
-  revalidatePath('/platform');
+  revalidatePlatformViews();
   return { success: true, id: data ?? undefined };
 }
 
@@ -139,23 +115,27 @@ export async function createPlatformPlanAction(
   _prev: PlatformActionState | null,
   formData: FormData
 ): Promise<PlatformActionState> {
-  const parsed = createPlanSchema.safeParse({
+  const ctx = await resolvePlatformAdminContext();
+  if ('error' in ctx) return { error: ctx.error };
+
+  const meta = validateCreatePlanMetadata({
     code: formData.get('code'),
     name: formData.get('name'),
     description: formData.get('description'),
     maxUsers: formData.get('max_users'),
   });
-  if (!parsed.success) return { error: 'Los datos del plan no son válidos' };
+  if (!meta.ok) return { error: meta.error };
 
-  const features = parseFeaturesJson(formData.get('features'));
-  if (!features.ok) return { error: 'El formato de funcionalidades (JSON) no es válido' };
-
-  const ctx = await resolvePlatformAdminContext();
-  if ('error' in ctx) return { error: ctx.error };
+  const featuresResult = parsePlanFeaturesFromFormEntries(formData.entries());
+  if (!featuresResult.ok) return { error: featuresResult.error };
 
   return completePlatformRpc(
-    createPlatformPlan(ctx.supabase, { ...parsed.data, features: features.value }),
-    'create-plan'
+    createPlatformPlan(ctx.supabase, {
+      ...meta.data,
+      features: featuresResult.data as Json,
+    }),
+    'create-plan',
+    'No se pudo crear el plan comercial.'
   );
 }
 
@@ -163,23 +143,44 @@ export async function updatePlatformPlanAction(
   _prev: PlatformActionState | null,
   formData: FormData
 ): Promise<PlatformActionState> {
-  const parsed = updatePlanSchema.safeParse({
+  const ctx = await resolvePlatformAdminContext();
+  if ('error' in ctx) return { error: ctx.error };
+
+  const meta = validateUpdatePlanMetadata({
     planId: formData.get('plan_id'),
     name: formData.get('name'),
     description: formData.get('description'),
     maxUsers: formData.get('max_users'),
   });
-  if (!parsed.success) return { error: 'Los datos para actualizar el plan no son válidos' };
+  if (!meta.ok) return { error: meta.error };
 
-  const features = parseFeaturesJson(formData.get('features'));
-  if (!features.ok) return { error: 'El formato de funcionalidades (JSON) no es válido' };
+  const featuresResult = parsePlanFeaturesFromFormEntries(formData.entries());
+  if (!featuresResult.ok) return { error: featuresResult.error };
 
-  const ctx = await resolvePlatformAdminContext();
-  if ('error' in ctx) return { error: ctx.error };
+  const { data: existingPlan, error: fetchError } = await getPlatformPlanById(
+    ctx.supabase,
+    meta.data.planId
+  );
+  if (fetchError) {
+    console.error('[platform-action] get-plan-by-id failed', fetchError);
+    return { error: mapSupabaseError(fetchError, 'No se pudo consultar el plan actual.').message };
+  }
+  if (!existingPlan) {
+    return { error: 'El plan seleccionado no existe.' };
+  }
+
+  const mergedFeatures = mergeCanonicalPlanFeatures(
+    existingPlan.features,
+    featuresResult.data
+  ) as Json;
 
   return completePlatformRpc(
-    updatePlatformPlan(ctx.supabase, { ...parsed.data, features: features.value }),
-    'update-plan'
+    updatePlatformPlan(ctx.supabase, {
+      ...meta.data,
+      features: mergedFeatures,
+    }),
+    'update-plan',
+    'No se pudo actualizar el plan comercial.'
   );
 }
 
@@ -187,14 +188,14 @@ export async function setPlatformPlanActiveAction(
   _prev: PlatformActionState | null,
   formData: FormData
 ): Promise<PlatformActionState> {
+  const ctx = await resolvePlatformAdminContext();
+  if ('error' in ctx) return { error: ctx.error };
+
   const planId = uuidSchema.safeParse(formData.get('plan_id'));
   const activeRaw = String(formData.get('is_active') ?? '');
   if (!planId.success || !['true', 'false'].includes(activeRaw)) {
-    return { error: 'Plan y estado válido requeridos' };
+    return { error: 'Debes indicar un plan y un estado válidos.' };
   }
-
-  const ctx = await resolvePlatformAdminContext();
-  if ('error' in ctx) return { error: ctx.error };
 
   return completePlatformRpc(
     setPlatformPlanActive(ctx.supabase, planId.data, activeRaw === 'true'),
@@ -210,49 +211,97 @@ export async function createBillingOptionAction(
   _prev: PlatformActionState | null,
   formData: FormData
 ): Promise<PlatformActionState> {
-  const parsed = createBillingOptionSchema.safeParse({
+  const ctx = await resolvePlatformAdminContext();
+  if ('error' in ctx) return { error: ctx.error };
+
+  const validated = validateCreateBillingOptionInput({
     planId: formData.get('plan_id'),
     billingPeriod: formData.get('billing_period'),
     currencyCode: formData.get('currency_code'),
     priceAmount: formData.get('price_amount'),
   });
-  if (!parsed.success) return { error: 'Los datos de la opción de facturación no son válidos' };
+  if (!validated.ok) return { error: validated.error };
 
-  const ctx = await resolvePlatformAdminContext();
-  if ('error' in ctx) return { error: ctx.error };
+  const [{ data: plan, error: planError }, { data: existingOptions, error: optionsError }] =
+    await Promise.all([
+      getPlatformPlanById(ctx.supabase, validated.data.planId),
+      getPlatformBillingOptions(ctx.supabase, validated.data.planId),
+    ]);
 
-  return completePlatformRpc(createPlatformBillingOption(ctx.supabase, parsed.data), 'create-billing-option');
+  if (planError || optionsError) {
+    const dbErr = planError ?? optionsError;
+    console.error('[platform-action] precheck-billing-option failed', dbErr);
+    return {
+      error: mapSupabaseError(dbErr, 'No se pudo verificar el estado del plan seleccionado.').message,
+    };
+  }
+
+  if (!plan) {
+    return { error: 'El plan seleccionado no existe.' };
+  }
+
+  if (!plan.is_active) {
+    return {
+      error: 'El plan seleccionado está inactivo. Actívalo antes de añadir opciones de facturación.',
+    };
+  }
+
+  const periodAlreadyExists = (existingOptions ?? []).some(
+    (opt) => opt.billing_period.trim().toLowerCase() === validated.data.billingPeriod
+  );
+  if (periodAlreadyExists) {
+    return {
+      error: 'Ya existe una opción de facturación registrada para ese plan y periodo.',
+    };
+  }
+
+  return completePlatformRpc(
+    createPlatformBillingOption(ctx.supabase, validated.data),
+    'create-billing-option',
+    'No se pudo crear la opción de facturación.'
+  );
 }
 
 export async function updateBillingOptionAction(
   _prev: PlatformActionState | null,
   formData: FormData
 ): Promise<PlatformActionState> {
-  const parsed = updateBillingOptionSchema.safeParse({
+  const ctx = await resolvePlatformAdminContext();
+  if ('error' in ctx) return { error: ctx.error };
+
+  const validated = validateUpdateBillingOptionInput({
     optionId: formData.get('option_id'),
     currencyCode: formData.get('currency_code'),
     priceAmount: formData.get('price_amount'),
   });
-  if (!parsed.success) return { error: 'Los datos para actualizar la opción de facturación no son válidos' };
+  if (!validated.ok) return { error: validated.error };
 
-  const ctx = await resolvePlatformAdminContext();
-  if ('error' in ctx) return { error: ctx.error };
+  return completePlatformRpc(
+    updateBillingOptionActionRpc(ctx.supabase, validated.data),
+    'update-billing-option',
+    'No se pudo actualizar la opción de facturación.'
+  );
+}
 
-  return completePlatformRpc(updatePlatformBillingOption(ctx.supabase, parsed.data), 'update-billing-option');
+function updateBillingOptionActionRpc(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  input: { optionId: string; currencyCode: string; priceAmount: number }
+) {
+  return updatePlatformBillingOption(supabase, input);
 }
 
 export async function setBillingOptionActiveAction(
   _prev: PlatformActionState | null,
   formData: FormData
 ): Promise<PlatformActionState> {
+  const ctx = await resolvePlatformAdminContext();
+  if ('error' in ctx) return { error: ctx.error };
+
   const optionId = uuidSchema.safeParse(formData.get('option_id'));
   const activeRaw = String(formData.get('is_active') ?? '');
   if (!optionId.success || !['true', 'false'].includes(activeRaw)) {
-    return { error: 'Opción de facturación y estado válido requeridos' };
+    return { error: 'Opción de facturación y estado válido requeridos.' };
   }
-
-  const ctx = await resolvePlatformAdminContext();
-  if ('error' in ctx) return { error: ctx.error };
 
   return completePlatformRpc(
     setPlatformBillingOptionActive(ctx.supabase, optionId.data, activeRaw === 'true'),
@@ -268,6 +317,9 @@ export async function createPlatformTenantAction(
   _prev: PlatformActionState | null,
   formData: FormData
 ): Promise<PlatformActionState> {
+  const ctx = await resolvePlatformAdminContext();
+  if ('error' in ctx) return { error: ctx.error };
+
   const rawIva = formData.get('default_iva');
   const parsed = createTenantSchema.safeParse({
     name: formData.get('name'),
@@ -277,19 +329,43 @@ export async function createPlatformTenantAction(
     defaultIva: rawIva !== null && String(rawIva).trim() !== '' ? rawIva : undefined,
     startsAt: String(formData.get('starts_at') ?? '').trim() || undefined,
     notes: String(formData.get('notes') ?? '').trim() || undefined,
+    idempotencyKey: String(formData.get('idempotency_key') ?? '').trim() || undefined,
   });
-  if (!parsed.success) return { error: 'Los datos del negocio o propietario no son válidos' };
+  if (!parsed.success) {
+    return {
+      error:
+        'Verifica los datos del negocio: nombre (mínimo 2 caracteres), correo válido del propietario, opción de facturación e IVA entre 0 y 100.',
+    };
+  }
 
-  const ctx = await resolvePlatformAdminContext();
-  if ('error' in ctx) return { error: ctx.error };
+  const result = await provisionPlatformTenantService({
+    supabase: ctx.supabase,
+    input: parsed.data,
+  });
 
-  return completePlatformRpc(createPlatformTenant(ctx.supabase, parsed.data), 'create-platform-tenant');
+  if (!result.ok) {
+    return { error: result.error };
+  }
+
+  revalidatePlatformViews();
+  return {
+    success: true,
+    id: result.tenantId,
+    ownerMode: result.ownerMode,
+    activation: result.activation,
+    recoveredRetry: result.recoveredRetry || result.recoveredAfterNetworkError || false,
+    partialActivationPending: result.partialActivationPending ?? false,
+    warning: result.warning,
+  };
 }
 
 export async function assignSubscriptionAction(
   _prev: PlatformActionState | null,
   formData: FormData
 ): Promise<PlatformActionState> {
+  const ctx = await resolvePlatformAdminContext();
+  if ('error' in ctx) return { error: ctx.error };
+
   const parsed = assignOrReplaceSubscriptionSchema.safeParse({
     tenantId: formData.get('tenant_id'),
     billingOptionId: formData.get('billing_option_id'),
@@ -298,9 +374,6 @@ export async function assignSubscriptionAction(
   });
   if (!parsed.success) return { error: 'Los datos de asignación de suscripción no son válidos' };
 
-  const ctx = await resolvePlatformAdminContext();
-  if ('error' in ctx) return { error: ctx.error };
-
   return completePlatformRpc(assignPlatformSubscription(ctx.supabase, parsed.data), 'assign-subscription');
 }
 
@@ -308,15 +381,15 @@ export async function replaceSubscriptionAction(
   _prev: PlatformActionState | null,
   formData: FormData
 ): Promise<PlatformActionState> {
+  const ctx = await resolvePlatformAdminContext();
+  if ('error' in ctx) return { error: ctx.error };
+
   const parsed = assignOrReplaceSubscriptionSchema.safeParse({
     tenantId: formData.get('tenant_id'),
     billingOptionId: formData.get('billing_option_id'),
     notes: String(formData.get('notes') ?? '').trim() || undefined,
   });
   if (!parsed.success) return { error: 'Los datos para sustituir la suscripción no son válidos' };
-
-  const ctx = await resolvePlatformAdminContext();
-  if ('error' in ctx) return { error: ctx.error };
 
   return completePlatformRpc(replacePlatformSubscription(ctx.supabase, parsed.data), 'replace-subscription');
 }
@@ -325,6 +398,9 @@ export async function setSubscriptionStatusAction(
   _prev: PlatformActionState | null,
   formData: FormData
 ): Promise<PlatformActionState> {
+  const ctx = await resolvePlatformAdminContext();
+  if ('error' in ctx) return { error: ctx.error };
+
   const parsed = setSubscriptionStatusSchema.safeParse({
     tenantId: formData.get('tenant_id'),
     newStatus: formData.get('new_status'),
@@ -332,8 +408,29 @@ export async function setSubscriptionStatusAction(
   });
   if (!parsed.success) return { error: 'Los datos para cambiar el estado de suscripción no son válidos' };
 
+  return completePlatformRpc(setPlatformSubscriptionStatus(ctx.supabase, parsed.data), 'set-subscription-status');
+}
+
+export async function setPlatformTenantActiveAction(
+  _prev: PlatformActionState | null,
+  formData: FormData
+): Promise<PlatformActionState> {
   const ctx = await resolvePlatformAdminContext();
   if ('error' in ctx) return { error: ctx.error };
 
-  return completePlatformRpc(setPlatformSubscriptionStatus(ctx.supabase, parsed.data), 'set-subscription-status');
+  const tenantId = uuidSchema.safeParse(formData.get('tenant_id'));
+  const activeRaw = String(formData.get('is_active') ?? '');
+  const reason = String(formData.get('reason') ?? '').trim() || undefined;
+
+  if (!tenantId.success || !['true', 'false'].includes(activeRaw)) {
+    return { error: 'Negocio y estado válido requeridos' };
+  }
+  if (reason && reason.length > 500) {
+    return { error: 'El motivo no puede superar los 500 caracteres' };
+  }
+
+  return completePlatformRpc(
+    setPlatformTenantActive(ctx.supabase, tenantId.data, activeRaw === 'true', reason),
+    'set-tenant-active'
+  );
 }
