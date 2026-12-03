@@ -9,12 +9,12 @@ import {
   getCashRegisterHistory,
   getCashRegisterSessionSummary,
   getCurrentProfile,
-  getLatestExchangeRates,
   getOpenCashRegister,
   getTenantMembers,
   type CashClosure,
   type CashRegisterSession,
 } from '@kora/db';
+import { loadTenantEffectiveRates } from '@/lib/rates/tenant-rates-resolver';
 import OpenCashRegisterForm from './_components/OpenCashRegisterForm';
 import CloseCashRegisterForm from './_components/CloseCashRegisterForm';
 import {
@@ -221,13 +221,13 @@ export default async function CajaPage({
   const [
     { data: openSession },
     { data: historyData },
-    { data: latestRates },
+    ratesBundle,
     membersResult,
     myProfileResult,
   ] = await Promise.all([
     getOpenCashRegister(supabase, context.tenant.id),
     getCashRegisterHistory(supabase, context.tenant.id, 15),
-    getLatestExchangeRates(supabase, context.tenant.id),
+    loadTenantEffectiveRates(supabase, context.tenant.id),
     context.role === 'owner' || context.role === 'admin'
       ? getTenantMembers(supabase, context.tenant.id)
       : Promise.resolve({ data: null, error: null }),
@@ -254,10 +254,7 @@ export default async function CajaPage({
     return actorNames.get(userId) ?? `${userId.slice(0, 8)}…`;
   };
 
-  const bcvRateRow = (latestRates ?? []).find(
-    (row) => row.currency_code === 'bcv_usd' && Number(row.rate_value) > 0
-  );
-  const latestBcvRate = bcvRateRow ? Number(bcvRateRow.rate_value) : undefined;
+  const latestBcvRate = ratesBundle.bcvUsdRate?.rate_value;
 
   const viewState = resolveCashViewState({
     hasOpenSession: Boolean(openSession),

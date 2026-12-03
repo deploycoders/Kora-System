@@ -112,7 +112,7 @@ export default async function PlatformPlansPage() {
 
                     {planOptions.length > 0 && (
                       <div className="mt-5 overflow-x-auto">
-                        <table className="w-full min-w-[34rem] text-left text-sm">
+                        <table className="w-full min-w-136 text-left text-sm">
                           <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
                             <tr>
                               <th className="py-2 pr-3 font-medium">Periodo</th>

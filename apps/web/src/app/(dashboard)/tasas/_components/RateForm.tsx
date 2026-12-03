@@ -1,94 +1,134 @@
 'use client';
 
-import { useActionState, useEffect, useRef } from 'react';
+import { startTransition, useActionState, useEffect, useState, type FormEvent } from 'react';
 import { createExchangeRateAction, type CreateRateState } from '@/app/actions/rates';
+import {
+  EXCHANGE_RATE_PRESETS,
+  type CanonicalExchangeRateCode,
+} from '@kora/domain';
 
-const PRESET_CURRENCIES = [
-  { code: 'USD_BCV', label: 'BCV Dólar (USD)', defaultNote: 'Tasa oficial BCV' },
-  { code: 'EUR_BCV', label: 'BCV Euro (EUR)', defaultNote: 'Tasa oficial BCV' },
-  { code: 'USDT_BINANCE', label: 'USDT (Binance P2P)', defaultNote: 'Binance P2P promedio' },
-  { code: 'PARALLEL', label: 'Tasa Paralela', defaultNote: 'Promedio de mercado' },
-  { code: 'CUSTOM', label: 'Personalizada', defaultNote: 'Tasa interna' },
-];
-
-export default function RateForm() {
+export default function RateForm({
+  canWrite = true,
+  disabledReason,
+}: {
+  canWrite?: boolean;
+  disabledReason?: string;
+}) {
   const [state, formAction, isPending] = useActionState<CreateRateState, FormData>(
-    async (prevState, formData) => {
-      return await createExchangeRateAction(prevState, formData);
-    },
+    async (prevState, formData) => createExchangeRateAction(prevState, formData),
     {}
   );
 
-  const formRef = useRef<HTMLFormElement>(null);
+  const [currencyCode, setCurrencyCode] = useState<CanonicalExchangeRateCode>('bcv_usd');
+  const [rateValue, setRateValue] = useState('');
+  const [sourceNote, setSourceNote] = useState('');
 
   useEffect(() => {
     if (state?.success) {
-      formRef.current?.reset();
+      setRateValue('');
+      setSourceNote('');
     }
   }, [state?.success]);
 
-  const handleSelectPreset = (currencyCode: string, note: string) => {
-    if (!formRef.current) return;
-    const codeInput = formRef.current.elements.namedItem('currency_code') as HTMLInputElement;
-    const noteInput = formRef.current.elements.namedItem('source_note') as HTMLInputElement;
-    if (codeInput) codeInput.value = currencyCode;
-    if (noteInput && !noteInput.value) noteInput.value = note;
+  const selectedPreset =
+    EXCHANGE_RATE_PRESETS.find((preset) => preset.code === currencyCode) ?? EXCHANGE_RATE_PRESETS[0]!;
+
+  const handleSelectPreset = (code: CanonicalExchangeRateCode, defaultNote: string) => {
+    setCurrencyCode(code);
+    if (!sourceNote.trim()) {
+      setSourceNote(defaultNote);
+    }
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canWrite || isPending) return;
+    const formData = new FormData();
+    formData.set('currency_code', currencyCode);
+    formData.set('rate_value', rateValue);
+    formData.set('source_note', sourceNote);
+    startTransition(() => {
+      formAction(formData);
+    });
   };
 
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-      <div className="border-b border-slate-100 pb-4 mb-6">
-        <h3 className="text-base font-semibold text-slate-900">Registrar o Actualizar Tasa</h3>
+      <div className="border-b border-slate-100 pb-4 mb-5">
+        <h3 className="text-base font-semibold text-slate-900">
+          Registro manual de tasa (override excepcional / USDT)
+        </h3>
         <p className="mt-1 text-xs text-slate-500">
-          Ingresa el valor de equivalencia en Bolívares (VES) por cada unidad de moneda extranjera.
+          Usa este formulario para registrar la referencia manual de <strong>USDT</strong> o aplicar un ajuste manual excepcional en <strong>BCV USD</strong> / <strong>BCV EUR</strong> para este negocio sin afectar a otros negocios ni a ventas históricas.
         </p>
       </div>
 
-      {/* Botones de selección rápida */}
-      <div className="mb-6">
+      {!canWrite && disabledReason && (
+        <div className="mb-5 rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+          {disabledReason}
+        </div>
+      )}
+
+      {/* Botones de selección rápida alineados al contrato canónico SQL */}
+      <div className="mb-5">
         <label className="block text-xs font-medium text-slate-600 mb-2">
-          Atajos de moneda:
+          Moneda admitida:
         </label>
         <div className="flex flex-wrap gap-2">
-          {PRESET_CURRENCIES.map((preset) => (
-            <button
-              key={preset.code}
-              type="button"
-              onClick={() => handleSelectPreset(preset.code, preset.defaultNote)}
-              className="px-3 py-1.5 rounded border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:border-slate-300 transition"
-            >
-              {preset.label}
-            </button>
-          ))}
+          {EXCHANGE_RATE_PRESETS.map((preset) => {
+            const active = currencyCode === preset.code;
+            return (
+              <button
+                key={preset.code}
+                type="button"
+                disabled={!canWrite || isPending}
+                onClick={() => handleSelectPreset(preset.code, preset.defaultNote)}
+                className={`px-3 py-1.5 rounded border text-xs font-medium transition disabled:opacity-50 ${
+                  active
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 hover:border-slate-300'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
         </div>
+        <p className="mt-2 text-[11px] text-slate-500">{selectedPreset.description}</p>
       </div>
 
       {state?.error && (
-        <div className="mb-6 rounded border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+        <div className="mb-5 rounded border border-red-200 bg-red-50 p-3 text-xs text-red-700">
           {state.error}
         </div>
       )}
 
       {state?.success && (
-        <div className="mb-6 rounded border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700 font-medium">
-          Tasa guardada y aplicada exitosamente.
+        <div className="mb-5 rounded border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700 font-medium">
+          Tasa manual guardada y aplicada para este negocio.
         </div>
       )}
 
-      <form ref={formRef} action={formAction} className="space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-4">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1" htmlFor="currency_code">
-              Identificador de Moneda *
+              Código canónico de moneda *
             </label>
-            <input
+            <select
               id="currency_code"
               name="currency_code"
-              type="text"
-              required
-              placeholder="Ej. USD_BCV, EUR_BCV, USDT"
-              className="w-full rounded border border-slate-300 px-3 py-2 text-xs font-medium uppercase text-slate-900 focus:outline-none focus:border-slate-500"
-            />
+              value={currencyCode}
+              disabled={!canWrite || isPending}
+              onChange={(event) => setCurrencyCode(event.target.value as CanonicalExchangeRateCode)}
+              className="w-full rounded border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:border-slate-500 disabled:bg-slate-100"
+            >
+              {EXCHANGE_RATE_PRESETS.map((preset) => (
+                <option key={preset.code} value={preset.code}>
+                  {preset.label} ({preset.code})
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>
@@ -102,32 +142,38 @@ export default function RateForm() {
               step="any"
               min="0.0001"
               required
-              placeholder="0.00"
-              className="w-full rounded border border-slate-300 px-3 py-2 font-mono text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-500"
+              disabled={!canWrite || isPending}
+              value={rateValue}
+              onChange={(event) => setRateValue(event.target.value)}
+              placeholder="Ej. 52.4500"
+              className="w-full rounded border border-slate-300 px-3 py-2 font-mono text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-500 disabled:bg-slate-100"
             />
           </div>
         </div>
 
         <div>
           <label className="block text-xs font-medium text-slate-700 mb-1" htmlFor="source_note">
-            Nota o referencia (Opcional)
+            Motivo / Nota de referencia (Opcional)
           </label>
           <input
             id="source_note"
             name="source_note"
             type="text"
-            placeholder="Ej. Publicación BCV fecha valor del día"
-            className="w-full rounded border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-slate-500"
+            disabled={!canWrite || isPending}
+            value={sourceNote}
+            onChange={(event) => setSourceNote(event.target.value)}
+            placeholder={selectedPreset.defaultNote}
+            className="w-full rounded border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-slate-500 disabled:bg-slate-100"
           />
         </div>
 
         <div className="pt-2">
           <button
             type="submit"
-            disabled={isPending}
+            disabled={!canWrite || isPending}
             className="px-4 py-2 rounded bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition"
           >
-            {isPending ? 'Guardando...' : 'Guardar Tasa'}
+            {isPending ? 'Guardando...' : 'Guardar tasa manual'}
           </button>
         </div>
       </form>

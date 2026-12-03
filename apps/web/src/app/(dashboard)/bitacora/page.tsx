@@ -5,6 +5,7 @@ import { requireAuthenticatedUser } from '@/lib/auth/session';
 import { resolveTenantNavigationContext } from '@/lib/tenant/context';
 import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
 import { getAuditLogs, getTenantMembers, type AuditLogWithActor } from '@kora/db';
+import { resolveAuditActorLabel, resolveMemberFilterLabel } from '@/lib/audit/actor-display';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -20,7 +21,11 @@ const KNOWN_ACTIONS = [
   'product_category.created',
   'product_category.updated',
   'product_category.deleted',
-  'inventory.movement_registered',
+  'inventory.purchase_in',
+  'inventory.waste',
+  'inventory.internal_use',
+  'inventory.adjustment',
+  'exchange_rate.created',
   'cash_register.opened',
   'cash_register.closed',
   'tenant.settings_updated',
@@ -102,6 +107,7 @@ export default async function BitacoraPage({
 
   const logs: AuditLogWithActor[] = auditResult.data ?? [];
   const members = membersResult.data ?? [];
+  const membersById = new Map(members.map((member) => [member.user_id, member]));
   const filterState = { from, to, actorId, action };
 
   return (
@@ -151,7 +157,7 @@ export default async function BitacoraPage({
             <option value="">Todos los usuarios</option>
             {members.map((member) => (
               <option key={member.user_id} value={member.user_id}>
-                {member.full_name || member.email || member.user_id}
+                {resolveMemberFilterLabel(member)}
               </option>
             ))}
           </select>
@@ -219,7 +225,7 @@ export default async function BitacoraPage({
                       })}
                     </td>
                     <td className="px-4 py-3 text-slate-700">
-                      {log.profiles?.full_name || log.profiles?.email || log.actor_id || 'Sistema'}
+                      {resolveAuditActorLabel(log, membersById)}
                     </td>
                     <td className="px-4 py-3 font-mono font-medium text-slate-900">{log.action}</td>
                     <td className="px-4 py-3 font-mono text-slate-600">

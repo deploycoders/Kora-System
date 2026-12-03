@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 2,
+  "name": "Kora POS",
+  "description": "Sistema de diseño operativo multi-tenant para gestión comercial de uso continuo.",
+  "colors": {
+    "ink-primary": "#0f172a",
+    "ink-hover": "#1e293b",
+    "canvas-light": "#f6f7f9",
+    "surface-light": "#ffffff",
+    "surface-subtle-light": "#f1f3f6",
+    "border-light": "#e5e9f0",
+    "text-secondary-light": "#475569",
+    "canvas-dark": "#111113",
+    "sidebar-dark": "#151518",
+    "surface-dark": "#19191d",
+    "surface-subtle-dark": "#222227",
+    "surface-elevated-dark": "#26262c",
+    "border-dark": "#2b2b31",
+    "text-primary-dark": "#f4f4f5",
+    "text-secondary-dark": "#a1a1aa",
+    "success": "#059669",
+    "warning": "#d97706",
+    "danger": "#dc2626",
+    "info": "#2563eb"
+  },
+  "typography": {
+    "display": {
+      "fontFamily": "Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif",
+      "fontSize": "2rem",
+      "fontWeight": 600,
+      "lineHeight": 1.15,
+      "letterSpacing": "-0.03em"
+    },
+    "headline": {
+      "fontFamily": "Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif",
+      "fontSize": "1.375rem",
+      "fontWeight": 600,
+      "lineHeight": 1.25,
+      "letterSpacing": "-0.025em"
+    },
+    "title": {
+      "fontFamily": "Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif",
+      "fontSize": "0.9375rem",
+      "fontWeight": 600,
+      "lineHeight": 1.35,
+      "letterSpacing": "-0.01em"
+    },
+    "body": {
+      "fontFamily": "Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif",
+      "fontSize": "0.875rem",
+      "fontWeight": 400,
+      "lineHeight": 1.5,
+      "letterSpacing": "0em"
+    },
+    "nav": {
+      "fontFamily": "Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif",
+      "fontSize": "0.8125rem",
+      "fontWeight": 500,
+      "lineHeight": 1.35,
+      "letterSpacing": "0em"
+    },
+    "label": {
+      "fontFamily": "Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif",
+      "fontSize": "0.75rem",
+      "fontWeight": 500,
+      "lineHeight": 1.35,
+      "letterSpacing": "0.01em"
+    },
+    "caption": {
+      "fontFamily": "Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif",
+      "fontSize": "0.6875rem",
+      "fontWeight": 500,
+      "lineHeight": 1.35,
+      "letterSpacing": "0.01em"
+    },
+    "mono": {
+      "fontFamily": "'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', monospace",
+      "fontSize": "0.875rem",
+      "fontWeight": 600,
+      "lineHeight": 1.3,
+      "letterSpacing": "-0.01em"
+    }
+  },
+  "rounded": {
+    "xs": "4px",
+    "sm": "6px",
+    "md": "8px",
+    "lg": "12px",
+    "xl": "16px"
+  },
+  "spacing": {
+    "xs": "4px",
+    "sm": "8px",
+    "md": "16px",
+    "lg": "24px",
+    "xl": "32px"
+  }
+}

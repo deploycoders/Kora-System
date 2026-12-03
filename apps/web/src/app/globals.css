@@ -1,1 +1,354 @@
 @import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   Kora POS — Semantic Design Tokens (Light & Neutral Graphite Dark)
+   Light: Kora's Slate-Ink editorial foundation on soft neutral canvas.
+   Dark: Neutral graphite & charcoal layers differentiated by luminance,
+         zero blue wash, translucent hairline borders, AA/AAA text contrast.
+   ========================================================================== */
+:root {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+
+  /* Core surfaces */
+  --bg-canvas: #f6f7f9;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #ffffff;
+  --bg-surface-subtle: #f1f3f6;
+  --bg-sidebar: #ffffff;
+  --bg-overlay: rgba(15, 23, 42, 0.44);
+
+  /* Brand Ink (Primary / Secondary) */
+  --bg-primary: #0f172a;
+  --bg-primary-hover: #1e293b;
+  --fg-on-primary: #ffffff;
+  --fg-on-primary-muted: #cbd5e1;
+
+  /* Protagonist Hero Card surface (Light: deep Kora Ink) */
+  --bg-hero: #0f172a;
+  --bg-hero-subtle: rgba(255, 255, 255, 0.08);
+  --border-hero: rgba(255, 255, 255, 0.1);
+  --fg-hero: #ffffff;
+  --fg-hero-muted: #cbd5e1;
+
+  --bg-secondary: #f1f5f9;
+  --bg-secondary-hover: #e2e8f0;
+  --fg-on-secondary: #0f172a;
+
+  /* Typography */
+  --fg-primary: #0f172a;
+  --fg-secondary: #475569;
+  --fg-muted: #64748b;
+  --fg-disabled: #94a3b8;
+
+  /* Borders & Focus */
+  --border-subtle: #e4e7ec;
+  --border-strong: #cfd5df;
+  --focus-ring: #0f172a;
+  --focus-ring-soft: rgba(15, 23, 42, 0.1);
+
+  /* Skeleton shimmer */
+  --skeleton-base: #eceff3;
+  --skeleton-highlight: #f7f8fa;
+
+  /* Semantic States */
+  --success-bg: #ecfdf5;
+  --success-fg: #047857;
+  --success-border: #bbf7d0;
+  --success-dot: #10b981;
+
+  --warning-bg: #fffbeb;
+  --warning-fg: #b45309;
+  --warning-border: #fde68a;
+  --warning-dot: #f59e0b;
+
+  --danger-bg: #fef2f2;
+  --danger-fg: #b91c1c;
+  --danger-border: #fecaca;
+  --danger-dot: #ef4444;
+  --danger-solid: #dc2626;
+  --danger-solid-hover: #b91c1c;
+
+  --info-bg: #eff6ff;
+  --info-fg: #1d4ed8;
+  --info-border: #bfdbfe;
+  --info-dot: #3b82f6;
+
+  /* Elevation */
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.035);
+  --shadow-floating: 0 12px 32px -10px rgba(15, 23, 42, 0.14), 0 4px 12px -4px rgba(15, 23, 42, 0.06);
+  --shadow-modal: 0 24px 48px -12px rgba(15, 23, 42, 0.24);
+
+  /* Motion (Emil Kowalski / Apple fluid curves) */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-out-expo: var(--ease-out);
+  --duration-fast: 130ms;
+  --duration-base: 190ms;
+  --duration-layout: 260ms;
+
+  /* Selection & Scrollbar */
+  --selection-bg: rgba(15, 23, 42, 0.12);
+  --scrollbar-thumb: rgba(100, 116, 139, 0.26);
+  --scrollbar-thumb-hover: rgba(100, 116, 139, 0.44);
+}
+
+.dark {
+  /* Core surfaces — neutral charcoal & graphite (never pure black, zero blue wash) */
+  --bg-canvas: #111113;
+  --bg-sidebar: #151518;
+  --bg-surface: #19191d;
+  --bg-surface-subtle: #222227;
+  --bg-surface-elevated: #26262c;
+  --bg-overlay: rgba(0, 0, 0, 0.66);
+
+  /* Brand Ink (crisp monochrome inversion for primary buttons & active nav) */
+  --bg-primary: #f4f4f5;
+  --bg-primary-hover: #ffffff;
+  --fg-on-primary: #111113;
+  --fg-on-primary-muted: #52525b;
+
+  /* Protagonist Hero Card surface (Dark: refined elevated charcoal, never blinding white) */
+  --bg-hero: #202026;
+  --bg-hero-subtle: rgba(255, 255, 255, 0.06);
+  --border-hero: rgba(255, 255, 255, 0.14);
+  --fg-hero: #f4f4f5;
+  --fg-hero-muted: #a1a1aa;
+
+  --bg-secondary: #222227;
+  --bg-secondary-hover: #2c2c33;
+  --fg-on-secondary: #f4f4f5;
+
+  /* Typography (warm-neutral zinc scale, >= 4.5:1 AA contrast on #19191d) */
+  --fg-primary: #f4f4f5;
+  --fg-secondary: #a1a1aa;
+  --fg-muted: #84848f;
+  --fg-disabled: #52525b;
+
+  /* Neutral translucent hairlines */
+  --border-subtle: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --focus-ring: #e4e4e7;
+  --focus-ring-soft: rgba(244, 244, 245, 0.16);
+
+  /* Skeleton shimmer */
+  --skeleton-base: #232329;
+  --skeleton-highlight: #2e2e36;
+
+  /* Semantic States (restrained, crisp contrast on neutral charcoal) */
+  --success-bg: rgba(16, 185, 129, 0.12);
+  --success-fg: #6ee7b7;
+  --success-border: rgba(16, 185, 129, 0.26);
+  --success-dot: #34d399;
+
+  --warning-bg: rgba(245, 158, 11, 0.12);
+  --warning-fg: #fcd34d;
+  --warning-border: rgba(245, 158, 11, 0.26);
+  --warning-dot: #fbbf24;
+
+  --danger-bg: rgba(239, 68, 68, 0.13);
+  --danger-fg: #fca5a5;
+  --danger-border: rgba(239, 68, 68, 0.28);
+  --danger-dot: #f87171;
+  --danger-solid: #dc2626;
+  --danger-solid-hover: #ef4444;
+
+  --info-bg: rgba(59, 130, 246, 0.13);
+  --info-fg: #93c5fd;
+  --info-border: rgba(59, 130, 246, 0.28);
+  --info-dot: #60a5fa;
+
+  /* Elevation */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-floating: 0 14px 36px -10px rgba(0, 0, 0, 0.62), 0 4px 12px -4px rgba(0, 0, 0, 0.42);
+  --shadow-modal: 0 28px 56px -12px rgba(0, 0, 0, 0.78);
+
+  /* Selection & Scrollbar */
+  --selection-bg: rgba(244, 244, 245, 0.18);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
+}
+
+@theme inline {
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+/* Base browser surface theming & mobile-native foundation */
+html {
+  background-color: var(--bg-canvas);
+  color: var(--fg-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--fg-primary);
+  caret-color: var(--fg-primary);
+  overflow-x: clip;
+}
+
+button,
+a,
+[role="button"],
+summary {
+  touch-action: manipulation;
+}
+
+/* Prevent iOS Safari input auto-zoom on coarse/touch pointers without disabling zoom */
+@media (pointer: coarse) {
+
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+::selection {
+  background-color: var(--selection-bg);
+  color: var(--fg-primary);
+}
+
+a {
+  text-underline-offset: 3px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle themed scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+/* Motion utilities (purposeful, fast, GPU-only transform/opacity) */
+@keyframes kora-fade-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes kora-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kora-drawer-in {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes kora-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes kora-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.kora-animate-fade {
+  animation: kora-fade-in var(--duration-base) var(--ease-out) both;
+}
+
+.kora-animate-panel {
+  animation: kora-panel-in var(--duration-base) var(--ease-out) both;
+}
+
+.kora-animate-drawer {
+  animation: kora-drawer-in var(--duration-layout) var(--ease-drawer) both;
+}
+
+.kora-animate-sheet {
+  animation: kora-sheet-in var(--duration-layout) var(--ease-drawer) both;
+}
+
+.kora-skeleton {
+  background: linear-gradient(90deg,
+      var(--skeleton-base) 25%,
+      var(--skeleton-highlight) 50%,
+      var(--skeleton-base) 75%);
+  background-size: 200% 100%;
+  animation: kora-shimmer 1.5s ease-in-out infinite;
+}
+
+/* Tactile press utility for buttons and interactive controls */
+.kora-pressable {
+  transition:
+    transform var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kora-pressable:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .kora-animate-fade,
+  .kora-animate-panel,
+  .kora-animate-drawer,
+  .kora-animate-sheet {
+    animation-duration: 0.01ms !important;
+    transform: none !important;
+  }
+
+  .kora-skeleton {
+    animation: none !important;
+    background: var(--skeleton-base);
+  }
+
+  .kora-pressable:active:not(:disabled) {
+    transform: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -26,6 +26,7 @@ import {
 import { requireTenantRole } from '@/lib/permissions/authorize';
 import { mapSupabaseError, toBackendError } from '@/lib/errors/backend-error';
 import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
+import { loadTenantEffectiveRates } from '@/lib/rates/tenant-rates-resolver';
 
 export type SalesActionState = {
   success?: boolean;
@@ -381,12 +382,29 @@ export async function createDeliveryNoteAction(
     };
   }
 
+  // Capturar snapshot inmutable de tasas operativas vigentes en la nota de entrega
+  // sin bloquear ni alterar la tasa específica aplicada en cada pago.
+  let rateBcvUsd: number | undefined;
+  let rateEuro: number | undefined;
+  let rateUsdt: number | undefined;
+  try {
+    const ratesBundle = await loadTenantEffectiveRates(resolved.supabase, resolved.tenantId);
+    rateBcvUsd = ratesBundle.bcvUsdRate?.rate_value;
+    rateEuro = ratesBundle.euroRate?.rate_value;
+    rateUsdt = ratesBundle.usdtRate?.rate_value;
+  } catch {
+    // Si las vistas de tasas no están disponibles, la venta sigue siendo válida
+  }
+
   const { error } = await createDeliveryNote(resolved.supabase, resolved.tenantId, {
     customerId,
     items,
     payments,
     ivaRate,
     notes,
+    rateBcvUsd,
+    rateEuro,
+    rateUsdt,
   });
 
   if (error) {
@@ -396,8 +414,10 @@ export async function createDeliveryNoteAction(
     };
   }
 
+  revalidatePath('/');
   revalidatePath('/ventas');
   revalidatePath('/inventario');
+  revalidatePath('/caja');
   return { success: true };
 }
 

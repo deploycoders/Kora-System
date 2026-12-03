@@ -3,6 +3,28 @@ import type { AppSupabaseClient } from '../client/server';
 
 export type ExchangeRateRow = Database['public']['Tables']['exchange_rates']['Row'];
 export type LatestExchangeRateView = Database['public']['Views']['v_latest_exchange_rates']['Row'];
+export type OfficialExchangeRateRow = Database['public']['Tables']['official_exchange_rates']['Row'];
+export type LatestOfficialExchangeRateView =
+  Database['public']['Views']['v_latest_official_exchange_rates']['Row'];
+export type OfficialRateSyncStateRow = Omit<
+  Database['public']['Tables']['official_rate_sync_state']['Row'],
+  'last_error'
+>;
+
+function isMissingSchemaObjectError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { code?: unknown; message?: unknown };
+  const code = typeof candidate.code === 'string' ? candidate.code : '';
+  const message = typeof candidate.message === 'string' ? candidate.message.toLowerCase() : '';
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    code === '42883' ||
+    message.includes('does not exist') ||
+    message.includes('could not find the table') ||
+    message.includes('schema cache')
+  );
+}
 
 /**
  * Obtiene las tasas de cambio más recientes para un tenant.
@@ -30,6 +52,84 @@ export async function getLatestExchangeRates(
     .order('created_at', { ascending: false });
 
   return { data: fallback.data as ExchangeRateRow[] | null, error: fallback.error };
+}
+
+/**
+ * Obtiene las tasas oficiales globales más recientes (bcv_usd y euro) desde
+ * `v_latest_official_exchange_rates` / `official_exchange_rates`.
+ * Degrada limpiamente si la migración 00017 aún no está aplicada en el entorno.
+ */
+export async function getLatestOfficialExchangeRates(
+  client: AppSupabaseClient
+): Promise<{
+  data: OfficialExchangeRateRow[];
+  schemaPending: boolean;
+  error: unknown;
+}> {
+  const { data, error } = await client
+    .from('v_latest_official_exchange_rates')
+    .select('*');
+
+  if (!error && data) {
+    const valid = (data as LatestOfficialExchangeRateView[]).filter(
+      (row): row is OfficialExchangeRateRow =>
+        Boolean(
+          row.id &&
+            row.currency_code &&
+            row.rate_value !== null &&
+            row.effective_date &&
+            row.provider_id &&
+            row.source_label &&
+            row.captured_at &&
+            row.created_at
+        )
+    );
+    return { data: valid, schemaPending: false, error: null };
+  }
+
+  if (isMissingSchemaObjectError(error)) {
+    return { data: [], schemaPending: true, error: null };
+  }
+
+  return { data: [], schemaPending: false, error };
+}
+
+/**
+ * Obtiene el estado público de la última sincronización global de tasas oficiales
+ * desde `v_official_rate_sync_status` (sin exponer `last_error` a tenants).
+ * Degrada limpiamente si la migración 00017 aún no está aplicada.
+ */
+export async function getOfficialRateSyncState(
+  client: AppSupabaseClient,
+  providerId?: string
+): Promise<{
+  data: OfficialRateSyncStateRow | null;
+  schemaPending: boolean;
+  error: unknown;
+}> {
+  let query = client
+    .from('v_official_rate_sync_status')
+    .select(
+      'provider_id, source_label, last_attempt_at, last_success_at, last_status, last_effective_date, updated_at'
+    )
+    .order('updated_at', { ascending: false })
+    .limit(1);
+
+  if (providerId) {
+    query = query.eq('provider_id', providerId);
+  }
+
+  const { data, error } = await query;
+
+  if (error) {
+    if (isMissingSchemaObjectError(error)) {
+      return { data: null, schemaPending: true, error: null };
+    }
+    return { data: null, schemaPending: false, error };
+  }
+
+  const first = Array.isArray(data) && data.length > 0 ? (data[0] as OfficialRateSyncStateRow) : null;
+  return { data: first, schemaPending: false, error: null };
 }
 
 /**
@@ -65,5 +165,51 @@ export async function registerExchangeRate(
     p_currency_code: currencyCode,
     p_rate_value: rateValue,
     p_source_note: sourceNote,
+  });
+}
+
+export type SyncOfficialExchangeRatesRpcInput = {
+  providerId: string;
+  sourceLabel: string;
+  effectiveDate: string;
+  capturedAt: string;
+  rateBcvUsd: number;
+  rateEuro: number;
+};
+
+/**
+ * Ejecuta el RPC atómico e idempotente `sync_official_exchange_rates` (00017).
+ * Solo autorizado para `service_role` o `platform_admin`.
+ */
+export async function syncOfficialExchangeRatesRpc(
+  client: AppSupabaseClient,
+  input: SyncOfficialExchangeRatesRpcInput
+) {
+  return client.rpc('sync_official_exchange_rates', {
+    p_provider_id: input.providerId,
+    p_source_label: input.sourceLabel,
+    p_effective_date: input.effectiveDate,
+    p_captured_at: input.capturedAt,
+    p_rate_bcv_usd: input.rateBcvUsd,
+    p_rate_euro: input.rateEuro,
+  });
+}
+
+/**
+ * Registra el fallo de sincronización en `official_rate_sync_state` sin alterar
+ * las últimas tasas válidas persistidas.
+ */
+export async function recordOfficialRateSyncFailureRpc(
+  client: AppSupabaseClient,
+  input: {
+    providerId: string;
+    sourceLabel: string;
+    errorMessage: string;
+  }
+) {
+  return client.rpc('record_official_rate_sync_failure', {
+    p_provider_id: input.providerId,
+    p_source_label: input.sourceLabel,
+    p_error_message: input.errorMessage,
   });
 }

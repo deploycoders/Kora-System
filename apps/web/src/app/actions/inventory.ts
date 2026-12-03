@@ -291,6 +291,8 @@ export async function updateProductAction(
   }
 
   revalidatePath('/inventario');
+  revalidatePath('/ventas');
+  revalidatePath('/');
   return { success: true };
 }
 
@@ -385,5 +387,6 @@ export async function registerInventoryMovementAction(
   }
 
   revalidatePath('/inventario');
+  revalidatePath('/');
   return { success: true };
 }

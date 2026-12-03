@@ -4,6 +4,7 @@ import { requireAuthenticatedUser } from '@/lib/auth/session';
 import { resolveTenantNavigationContext } from '@/lib/tenant/context';
 import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
 import { getTenantInvitations, getTenantMembers } from '@kora/db';
+import { computeTeamSeatQuota } from '@/lib/team/seat-quota';
 import TeamManagementPanel from './_components/TeamManagementPanel';
 
 export default async function EquipoPage() {
@@ -35,6 +36,14 @@ export default async function EquipoPage() {
     getTenantInvitations(supabase, context.tenant.id),
   ]);
 
+  const members = membersResult.data ?? [];
+  const invitations = invitationsResult.data ?? [];
+  const seatQuota = computeTeamSeatQuota({
+    members,
+    invitations,
+    subscription: context.subscription,
+  });
+
   return (
     <div className="space-y-6">
       <div className="border-b border-slate-200 pb-4">
@@ -47,8 +56,9 @@ export default async function EquipoPage() {
       <TeamManagementPanel
         actorRole={context.role}
         canInvite={context.subscriptionActive}
-        members={membersResult.data ?? []}
-        invitations={invitationsResult.data ?? []}
+        members={members}
+        invitations={invitations}
+        seatQuota={seatQuota}
       />
     </div>
   );

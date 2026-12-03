@@ -7,6 +7,7 @@ import {
   type MembersActionState,
 } from '@/app/actions/members';
 import type { AppRole, TenantInvitation, TenantMember } from '@kora/db';
+import type { TeamSeatQuota } from '@/lib/team/seat-quota';
 
 function RevokeInviteButton({ invitationId }: { invitationId: string }) {
   const [state, action, isPending] = useActionState<MembersActionState, FormData>(
@@ -35,11 +36,13 @@ export default function TeamManagementPanel({
   canInvite,
   members,
   invitations,
+  seatQuota,
 }: {
   actorRole: AppRole;
   canInvite: boolean;
   members: TenantMember[];
   invitations: TenantInvitation[];
+  seatQuota?: TeamSeatQuota;
 }) {
   const [inviteState, inviteAction, isInviting] = useActionState<MembersActionState, FormData>(
     async (_prev, formData) => createTenantInvitationAction(_prev, formData),
@@ -47,6 +50,9 @@ export default function TeamManagementPanel({
   );
   const [copiedField, setCopiedField] = useState<'code' | 'link' | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+
+  const isSeatLimitReached = Boolean(seatQuota?.isAtLimit);
+  const canGenerateCode = canInvite && !isSeatLimitReached;
 
   useEffect(() => {
     if (inviteState?.success) {
@@ -85,6 +91,39 @@ export default function TeamManagementPanel({
 
   return (
     <div className="space-y-6">
+      {seatQuota && seatQuota.maxUsers !== null && (
+        <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Cupo de usuarios del plan{seatQuota.planName ? ` (${seatQuota.planName})` : ''}
+              </div>
+              <div className="mt-1 text-sm font-semibold text-slate-900">
+                {seatQuota.occupiedSeats} de {seatQuota.maxUsers}{' '}
+                {seatQuota.maxUsers === 1 ? 'cupo ocupado' : 'cupos ocupados'}{' '}
+                ·{' '}
+                <span className={seatQuota.isAtLimit ? 'text-amber-700' : 'text-emerald-700'}>
+                  {seatQuota.availableSeats}{' '}
+                  {seatQuota.availableSeats === 1 ? 'cupo disponible' : 'cupos disponibles'}
+                </span>
+              </div>
+              <div className="mt-0.5 text-xs text-slate-500">
+                Miembros activos: {seatQuota.activeMembersCount} · Códigos pendientes vigentes: {seatQuota.pendingInvitationsCount}
+              </div>
+            </div>
+            <span
+              className={`rounded border px-2.5 py-1 text-xs font-semibold ${
+                seatQuota.isAtLimit
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+              }`}
+            >
+              {seatQuota.isAtLimit ? 'Límite alcanzado' : 'Cupos disponibles'}
+            </span>
+          </div>
+        </section>
+      )}
+
       <section className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm space-y-4">
         <div className="border-b border-slate-100 pb-3">
           <h3 className="text-base font-semibold text-slate-900">
@@ -98,6 +137,25 @@ export default function TeamManagementPanel({
         {!canInvite && (
           <div className="rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
             La emisión de nuevos códigos de activación no está disponible mientras la suscripción del negocio no esté activa.
+          </div>
+        )}
+
+        {canInvite && isSeatLimitReached && seatQuota && (
+          <div className="rounded border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-1.5">
+            <p className="font-semibold">
+              No es posible generar nuevos códigos de activación: límite de usuarios alcanzado ({seatQuota.occupiedSeats}/{seatQuota.maxUsers}).
+            </p>
+            <p>
+              Tu plan actual permite hasta {seatQuota.maxUsers}{' '}
+              {seatQuota.maxUsers === 1 ? 'usuario activo' : 'usuarios activos'} (incluyendo códigos pendientes vigentes). Para agregar a otro integrante puedes:
+            </p>
+            <ul className="list-disc pl-5 space-y-0.5">
+              {seatQuota.pendingInvitationsCount > 0 && (
+                <li>Revocar un código de activación pendiente en la tabla inferior para liberar su cupo,</li>
+              )}
+              <li>Desactivar un miembro existente para liberar un cupo, o</li>
+              <li>Solicitar una mejora de plan al administrador de la plataforma para ampliar el límite de usuarios.</li>
+            </ul>
           </div>
         )}
 
@@ -167,7 +225,7 @@ export default function TeamManagementPanel({
               name="email"
               type="email"
               required
-              disabled={!canInvite || isInviting}
+              disabled={!canGenerateCode || isInviting}
               placeholder="empleado@empresa.com"
               className="w-full rounded border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-100"
             />
@@ -180,7 +238,7 @@ export default function TeamManagementPanel({
               id="invite_role"
               name="role"
               defaultValue="cajero"
-              disabled={!canInvite || isInviting}
+              disabled={!canGenerateCode || isInviting}
               className="w-full rounded border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-100"
             >
               {invitableRoles.map((option) => (
@@ -201,14 +259,14 @@ export default function TeamManagementPanel({
               min={1}
               max={30}
               defaultValue={7}
-              disabled={!canInvite || isInviting}
+              disabled={!canGenerateCode || isInviting}
               className="w-full rounded border border-slate-300 px-3 py-2 font-mono text-xs disabled:bg-slate-100"
             />
           </div>
           <div className="sm:col-span-2 flex items-end">
             <button
               type="submit"
-              disabled={!canInvite || isInviting}
+              disabled={!canGenerateCode || isInviting}
               className="w-full rounded bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
             >
               {isInviting ? 'Generando...' : 'Generar código'}
@@ -288,7 +346,7 @@ export default function TeamManagementPanel({
                     <tr key={member.membership_id}>
                       <td className="px-4 py-3">
                         <div className="font-medium text-slate-900">
-                          {member.full_name || member.email || member.user_id}
+                          {member.full_name || member.email || 'Usuario sin perfil'}
                         </div>
                         {member.email && <div className="text-[11px] text-slate-500">{member.email}</div>}
                       </td>

@@ -146,6 +146,20 @@ export function mapSupabaseError(
           { cause: error }
         );
       }
+      if (/products.*sku|uq_products_tenant_sku|sku/i.test(combinedUnique)) {
+        return new BackendError(
+          'CONFLICT',
+          'Ya existe otro producto con ese SKU en este negocio.',
+          { cause: error }
+        );
+      }
+      if (/uq_customers_tenant_document|cliente con ese documento/i.test(combinedUnique)) {
+        return new BackendError(
+          'CONFLICT',
+          'Ya existe un cliente con ese documento en este negocio.',
+          { cause: error }
+        );
+      }
       return new BackendError(
         'CONFLICT',
         'Ya existe un registro con esos datos en este negocio.',
@@ -297,10 +311,31 @@ export function mapSupabaseError(
       if (/no tienes permisos|solo owner|solo el propietario|solo quien abri[oó]/i.test(msg)) {
         return new BackendError('FORBIDDEN', PUBLIC_MESSAGES.FORBIDDEN, { cause: error });
       }
+      if (/stock insuficiente.*(movimiento de inventario|delta solicitado)/i.test(msg)) {
+        return new BackendError(
+          'CONFLICT',
+          'No hay stock suficiente para registrar este movimiento de inventario.',
+          { cause: error }
+        );
+      }
       if (/stock insuficiente/i.test(msg)) {
         return new BackendError(
           'CONFLICT',
           'No hay stock suficiente para completar la venta.',
+          { cause: error }
+        );
+      }
+      if (/producto no encontrado en este (negocio|tenant)/i.test(msg)) {
+        return new BackendError(
+          'RECORD_NOT_FOUND',
+          'No se encontró el producto solicitado en este negocio.',
+          { cause: error }
+        );
+      }
+      if (/stock m[ií]nimo supera la precisi[oó]n/i.test(msg)) {
+        return new BackendError(
+          'VALIDATION_ERROR',
+          'El stock mínimo supera la precisión de decimales configurada para el producto.',
           { cause: error }
         );
       }

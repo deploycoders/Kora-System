@@ -585,6 +585,89 @@ export type Database = {
           },
         ]
       }
+      official_exchange_rates: {
+        Row: {
+          captured_at: string
+          created_at: string
+          currency_code: string
+          effective_date: string
+          id: string
+          is_correction: boolean
+          provider_id: string
+          rate_value: number
+          revision: number
+          source_label: string
+          supersedes_id: string | null
+        }
+        Insert: {
+          captured_at: string
+          created_at?: string
+          currency_code: string
+          effective_date: string
+          id?: string
+          is_correction?: boolean
+          provider_id: string
+          rate_value: number
+          revision?: number
+          source_label: string
+          supersedes_id?: string | null
+        }
+        Update: {
+          captured_at?: string
+          created_at?: string
+          currency_code?: string
+          effective_date?: string
+          id?: string
+          is_correction?: boolean
+          provider_id?: string
+          rate_value?: number
+          revision?: number
+          source_label?: string
+          supersedes_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "official_exchange_rates_supersedes_id_fkey"
+            columns: ["supersedes_id"]
+            isOneToOne: false
+            referencedRelation: "official_exchange_rates"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      official_rate_sync_state: {
+        Row: {
+          last_attempt_at: string
+          last_effective_date: string | null
+          last_error: string | null
+          last_status: string
+          last_success_at: string | null
+          provider_id: string
+          source_label: string
+          updated_at: string
+        }
+        Insert: {
+          last_attempt_at?: string
+          last_effective_date?: string | null
+          last_error?: string | null
+          last_status: string
+          last_success_at?: string | null
+          provider_id: string
+          source_label: string
+          updated_at?: string
+        }
+        Update: {
+          last_attempt_at?: string
+          last_effective_date?: string | null
+          last_error?: string | null
+          last_status?: string
+          last_success_at?: string | null
+          provider_id?: string
+          source_label?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       inventory_movements: {
         Row: {
           created_at: string
@@ -1542,6 +1625,34 @@ export type Database = {
           },
         ]
       }
+      v_latest_official_exchange_rates: {
+        Row: {
+          captured_at: string | null
+          created_at: string | null
+          currency_code: string | null
+          effective_date: string | null
+          id: string | null
+          is_correction: boolean | null
+          provider_id: string | null
+          rate_value: number | null
+          revision: number | null
+          source_label: string | null
+          supersedes_id: string | null
+        }
+        Relationships: []
+      }
+      v_official_rate_sync_status: {
+        Row: {
+          last_attempt_at: string | null
+          last_effective_date: string | null
+          last_status: string | null
+          last_success_at: string | null
+          provider_id: string | null
+          source_label: string | null
+          updated_at: string | null
+        }
+        Relationships: []
+      }
     }
     Functions: {
       _get_tenant_effective_entitlements: {
@@ -1804,6 +1915,25 @@ export type Database = {
           p_tenant_id: string
         }
         Returns: string
+      }
+      record_official_rate_sync_failure: {
+        Args: {
+          p_error_message: string
+          p_provider_id: string
+          p_source_label: string
+        }
+        Returns: undefined
+      }
+      sync_official_exchange_rates: {
+        Args: {
+          p_captured_at: string
+          p_effective_date: string
+          p_provider_id: string
+          p_rate_bcv_usd: number
+          p_rate_euro: number
+          p_source_label: string
+        }
+        Returns: Json
       }
       register_inventory_movement: {
         Args: {
