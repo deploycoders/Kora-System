@@ -1,9 +1,11 @@
 {
     "$schema": "https://openapi.vercel.sh/vercel.json",
-    "crons": [
-        {
+    "schedules": {
+        "official-rates-sync": {
+            "schedule": "0 19 * * 1-5",
+            "timezone": "America/Caracas",
             "path": "/api/internal/official-rates/sync",
-            "schedule": "0 23 * * 1-5"
+            "requestMethod": "POST"
         }
-    ]
+    }
 }
