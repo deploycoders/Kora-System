@@ -103,7 +103,7 @@ function createScheduledSyncClient(): AppSupabaseClient | null {
  * periódico en infraestructura (Vercel Cron / GitHub Actions / cron externo) queda pendiente
  * de configuración en el entorno de despliegue.
  */
-export async function POST(request: Request) {
+async function handleOfficialRatesSync(request: Request) {
   const expectedSecret =
     process.env.KORA_RATES_SYNC_SECRET?.trim() || process.env.CRON_SECRET?.trim() || '';
   const providedSecret = extractRequestSecret(request);
@@ -191,4 +191,12 @@ export async function POST(request: Request) {
     insertedRows: result.outcome === 'skipped_schedule' ? 0 : result.persist.insertedRows,
     effectiveDate: result.outcome === 'skipped_schedule' ? null : result.snapshot.effectiveDate,
   });
+}
+
+export async function GET(request: Request) {
+  return handleOfficialRatesSync(request);
+}
+
+export async function POST(request: Request) {
+  return handleOfficialRatesSync(request);
 }
