@@ -15,6 +15,11 @@ import {
   type ManualInventoryMovementType,
   MANUAL_INVENTORY_MOVEMENT_TYPES,
 } from '@kora/db';
+import {
+  validateProductUnit,
+  validateQuantityDecimals,
+  validateQuantityPrecision,
+} from '@kora/domain';
 import { requireTenantRole } from '@/lib/permissions/authorize';
 import { toBackendError } from '@/lib/errors/backend-error';
 import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
@@ -51,17 +56,26 @@ async function resolveInventoryContext() {
   }
 }
 
+const STRICT_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+function parseStrictNumeric(raw: FormDataEntryValue | null): number | null {
+  const text = String(raw ?? '').trim().replace(',', '.');
+  if (!text || !STRICT_NUMBER_RE.test(text)) return null;
+  const value = Number(text);
+  return Number.isFinite(value) ? value : null;
+}
+
 function parsePositiveNumber(raw: FormDataEntryValue | null, label: string) {
-  const value = parseFloat(String(raw ?? ''));
-  if (!Number.isFinite(value) || value <= 0) {
+  const value = parseStrictNumeric(raw);
+  if (value === null || value <= 0) {
     return { error: `${label} debe ser un número positivo` as const };
   }
   return { value };
 }
 
 function parseNonNegativeNumber(raw: FormDataEntryValue | null, label: string) {
-  const value = parseFloat(String(raw ?? ''));
-  if (!Number.isFinite(value) || value < 0) {
+  const value = parseStrictNumeric(raw);
+  if (value === null || value < 0) {
     return { error: `${label} debe ser un número mayor o igual a 0` as const };
   }
   return { value };
@@ -193,7 +207,13 @@ export async function createProductAction(
   }
 
   const sku = String(formData.get('sku') ?? '').trim() || null;
-  const unit = String(formData.get('unit') ?? '').trim() || 'und';
+  const parsedUnit = validateProductUnit(String(formData.get('unit') ?? ''), {
+    fallbackToDefault: true,
+  });
+  if (!parsedUnit.ok) {
+    return { error: parsedUnit.error };
+  }
+  const unit = parsedUnit.unit;
 
   const cost = parseNonNegativeNumber(formData.get('cost_usd'), 'El costo');
   if ('error' in cost) return { error: cost.error };
@@ -201,13 +221,19 @@ export async function createProductAction(
   const price = parseNonNegativeNumber(formData.get('price_usd'), 'El precio');
   if ('error' in price) return { error: price.error };
 
-  const minStock = parseNonNegativeNumber(formData.get('min_stock_alert'), 'La alerta de stock');
-  if ('error' in minStock) return { error: minStock.error };
+  const parsedDecimals = validateQuantityDecimals(formData.get('quantity_decimals') ?? '0');
+  if (!parsedDecimals.ok) {
+    return { error: parsedDecimals.error };
+  }
+  const quantityDecimals = parsedDecimals.decimals;
 
-  const decimalsRaw = String(formData.get('quantity_decimals') ?? '0');
-  const quantityDecimals = Number.parseInt(decimalsRaw, 10);
-  if (!Number.isInteger(quantityDecimals) || quantityDecimals < 0 || quantityDecimals > 4) {
-    return { error: 'Los decimales de cantidad deben estar entre 0 y 4' };
+  const minStock = validateQuantityPrecision(
+    String(formData.get('min_stock_alert') ?? '0'),
+    quantityDecimals,
+    { allowZero: true, label: 'La alerta de stock mínimo' }
+  );
+  if (!minStock.ok) {
+    return { error: minStock.error };
   }
 
   const parsedCategory = parseOptionalCategoryId(formData);
@@ -249,10 +275,13 @@ export async function updateProductAction(
   }
 
   const sku = String(formData.get('sku') ?? '').trim() || null;
-  const unit = String(formData.get('unit') ?? '').trim();
-  if (!unit) {
-    return { error: 'La unidad es obligatoria' };
+  const parsedUnit = validateProductUnit(String(formData.get('unit') ?? ''), {
+    fallbackToDefault: false,
+  });
+  if (!parsedUnit.ok) {
+    return { error: parsedUnit.error };
   }
+  const unit = parsedUnit.unit;
 
   const cost = parseNonNegativeNumber(formData.get('cost_usd'), 'El costo');
   if ('error' in cost) return { error: cost.error };
@@ -260,13 +289,19 @@ export async function updateProductAction(
   const price = parseNonNegativeNumber(formData.get('price_usd'), 'El precio');
   if ('error' in price) return { error: price.error };
 
-  const minStock = parseNonNegativeNumber(formData.get('min_stock_alert'), 'La alerta de stock');
-  if ('error' in minStock) return { error: minStock.error };
+  const parsedDecimals = validateQuantityDecimals(formData.get('quantity_decimals') ?? '0');
+  if (!parsedDecimals.ok) {
+    return { error: parsedDecimals.error };
+  }
+  const quantityDecimals = parsedDecimals.decimals;
 
-  const decimalsRaw = String(formData.get('quantity_decimals') ?? '0');
-  const quantityDecimals = Number.parseInt(decimalsRaw, 10);
-  if (!Number.isInteger(quantityDecimals) || quantityDecimals < 0 || quantityDecimals > 4) {
-    return { error: 'Los decimales de cantidad deben estar entre 0 y 4' };
+  const minStock = validateQuantityPrecision(
+    String(formData.get('min_stock_alert') ?? '0'),
+    quantityDecimals,
+    { allowZero: true, label: 'La alerta de stock mínimo' }
+  );
+  if (!minStock.ok) {
+    return { error: minStock.error };
   }
 
   const parsedCategory = parseOptionalCategoryId(formData);
@@ -352,8 +387,8 @@ export async function registerInventoryMovementAction(
 
   let qtyValue: number;
   if (movementType === 'adjustment') {
-    const parsedQty = parseFloat(String(formData.get('qty') ?? ''));
-    if (!Number.isFinite(parsedQty) || parsedQty === 0) {
+    const parsedQty = parseStrictNumeric(formData.get('qty'));
+    if (parsedQty === null || parsedQty === 0) {
       return { error: 'La cantidad del ajuste debe ser un número distinto de cero' };
     }
     qtyValue = parsedQty;

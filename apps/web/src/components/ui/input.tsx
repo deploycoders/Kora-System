@@ -27,7 +27,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
     <input
       ref={ref}
       aria-invalid={hasError || undefined}
-      className={cn(FIELD_BASE, 'min-h-[40px] sm:min-h-[36px]', hasError && FIELD_ERROR, className)}
+      className={cn(FIELD_BASE, 'min-h-10 sm:min-h-9', hasError && FIELD_ERROR, className)}
       {...props}
     />
   );
@@ -45,7 +45,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
     <textarea
       ref={ref}
       aria-invalid={hasError || undefined}
-      className={cn(FIELD_BASE, 'min-h-[84px] resize-y', hasError && FIELD_ERROR, className)}
+      className={cn(FIELD_BASE, 'min-h-21 resize-y', hasError && FIELD_ERROR, className)}
       {...props}
     />
   );
@@ -63,7 +63,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
     <select
       ref={ref}
       aria-invalid={hasError || undefined}
-      className={cn(FIELD_BASE, 'min-h-[40px] sm:min-h-[36px]', hasError && FIELD_ERROR, className)}
+      className={cn(FIELD_BASE, 'min-h-10 sm:min-h-9', hasError && FIELD_ERROR, className)}
       {...props}
     >
       {children}
@@ -83,7 +83,7 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
     <label
       htmlFor={id}
       className={cn(
-        'inline-flex min-h-[32px] cursor-pointer items-center gap-2 text-xs text-(--fg-primary) select-none',
+        'inline-flex min-h-8 cursor-pointer items-center gap-2 text-xs text-(--fg-primary) select-none',
         props.disabled && 'cursor-not-allowed opacity-60',
         className
       )}
@@ -112,7 +112,7 @@ export const Radio = forwardRef<HTMLInputElement, RadioProps>(function Radio(
     <label
       htmlFor={id}
       className={cn(
-        'inline-flex min-h-[32px] cursor-pointer items-center gap-2 text-xs text-(--fg-primary) select-none',
+        'inline-flex min-h-8 cursor-pointer items-center gap-2 text-xs text-(--fg-primary) select-none',
         props.disabled && 'cursor-not-allowed opacity-60',
         className
       )}

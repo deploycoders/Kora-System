@@ -170,6 +170,9 @@ export function searchPosCustomers(
     if (normalizedNameQuery && matchesNormalizedQuery(customer.name, trimmed)) {
       return true;
     }
+    if (normalizedNameQuery && customer.email && matchesNormalizedQuery(customer.email, trimmed)) {
+      return true;
+    }
     if (queryDigits.length >= 4 && extractDigits(customer.phone).includes(queryDigits)) {
       return true;
     }

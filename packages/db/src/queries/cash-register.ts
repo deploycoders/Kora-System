@@ -85,6 +85,8 @@ export type ExpectedCashSummary = {
   cash_bs: number;
   pago_movil_bs: number;
   transfer_bs: number;
+  card_usd: number;
+  card_bs: number;
   usdt: number;
 };
 
@@ -141,6 +143,8 @@ export async function getCashRegisterSessionSummary(client: AppSupabaseClient, t
   let payCashBs = 0;
   let payPagoMovil = 0;
   let payTransferBs = 0;
+  let payCardUsd = 0;
+  let payCardBs = 0;
   let payUsdt = 0;
   let totalPaymentsUsd = 0;
 
@@ -151,6 +155,8 @@ export async function getCashRegisterSessionSummary(client: AppSupabaseClient, t
     else if (payment.method === 'cash_bs' && payment.currency === 'BS') payCashBs += amountOriginal;
     else if (payment.method === 'pago_movil' && payment.currency === 'BS') payPagoMovil += amountOriginal;
     else if (payment.method === 'transfer_bs' && payment.currency === 'BS') payTransferBs += amountOriginal;
+    else if (payment.method === 'card' && payment.currency === 'USD') payCardUsd += amountOriginal;
+    else if (payment.method === 'card' && payment.currency === 'BS') payCardBs += amountOriginal;
     else if (payment.method === 'usdt' && payment.currency === 'USDT') payUsdt += amountOriginal;
   }
 
@@ -158,6 +164,8 @@ export async function getCashRegisterSessionSummary(client: AppSupabaseClient, t
   let refundCashBs = 0;
   let refundPagoMovil = 0;
   let refundTransferBs = 0;
+  let refundCardUsd = 0;
+  let refundCardBs = 0;
   let refundUsdt = 0;
   let totalRefundsUsd = 0;
 
@@ -168,6 +176,8 @@ export async function getCashRegisterSessionSummary(client: AppSupabaseClient, t
     else if (refund.method === 'cash_bs' && refund.currency === 'BS') refundCashBs += amountOriginal;
     else if (refund.method === 'pago_movil' && refund.currency === 'BS') refundPagoMovil += amountOriginal;
     else if (refund.method === 'transfer_bs' && refund.currency === 'BS') refundTransferBs += amountOriginal;
+    else if (refund.method === 'card' && refund.currency === 'USD') refundCardUsd += amountOriginal;
+    else if (refund.method === 'card' && refund.currency === 'BS') refundCardBs += amountOriginal;
     else if (refund.method === 'usdt' && refund.currency === 'USDT') refundUsdt += amountOriginal;
   }
 
@@ -191,6 +201,8 @@ export async function getCashRegisterSessionSummary(client: AppSupabaseClient, t
     cash_bs: round2(openingCashBs + payCashBs - changeBs - refundCashBs),
     pago_movil_bs: round2(payPagoMovil - refundPagoMovil),
     transfer_bs: round2(payTransferBs - refundTransferBs),
+    card_usd: round2(payCardUsd - refundCardUsd),
+    card_bs: round2(payCardBs - refundCardBs),
     usdt: round2(payUsdt - refundUsdt),
   };
 

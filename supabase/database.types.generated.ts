@@ -1844,7 +1844,8 @@ export type Database = {
       platform_replace_subscription: {
         Args: {
           p_billing_option_id: string
-          p_notes?: string
+          p_mode?: string
+          p_notes?: string | null
           p_tenant_id: string
         }
         Returns: string

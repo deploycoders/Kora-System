@@ -10,19 +10,45 @@ export const SQL_PAYMENT_METHODS = [
   'pago_movil',
   'transfer_bs',
   'usdt',
+  'card',
 ] as const;
 export type SqlPaymentMethod = (typeof SQL_PAYMENT_METHODS)[number];
 
 export const SQL_PAYMENT_CURRENCIES = ['USD', 'BS', 'USDT'] as const;
 export type SqlPaymentCurrency = (typeof SQL_PAYMENT_CURRENCIES)[number];
 
+export const SQL_PAYMENT_METHOD_ALLOWED_CURRENCIES: Record<
+  SqlPaymentMethod,
+  readonly SqlPaymentCurrency[]
+> = {
+  cash_usd: ['USD'],
+  cash_bs: ['BS'],
+  pago_movil: ['BS'],
+  transfer_bs: ['BS'],
+  usdt: ['USDT'],
+  card: ['BS', 'USD'],
+};
+
+/**
+ * Moneda predeterminada por método de pago canónico.
+ * Para validar si un par método/moneda es permitido, usar `isAllowedSqlPaymentCurrency`.
+ */
 export const SQL_PAYMENT_METHOD_CURRENCY: Record<SqlPaymentMethod, SqlPaymentCurrency> = {
   cash_usd: 'USD',
   cash_bs: 'BS',
   pago_movil: 'BS',
   transfer_bs: 'BS',
   usdt: 'USDT',
+  card: 'BS',
 };
+
+export function isAllowedSqlPaymentCurrency(
+  method: SqlPaymentMethod,
+  currency: SqlPaymentCurrency
+): boolean {
+  const allowed = SQL_PAYMENT_METHOD_ALLOWED_CURRENCIES[method];
+  return Boolean(allowed && allowed.includes(currency));
+}
 
 export const SQL_EXCHANGE_RATE_CODES = ['bcv_usd', 'euro', 'usdt'] as const;
 export type SqlExchangeRateCode = (typeof SQL_EXCHANGE_RATE_CODES)[number];
@@ -35,7 +61,8 @@ export type PaymentMethod =
   | 'CASH_VES'
   | 'PAGO_MOVIL'
   | 'TRANSFER_VES'
-  | 'USDT_BINANCE';
+  | 'USDT_BINANCE'
+  | 'CARD';
 
 export type TenantRow = Database['public']['Tables']['tenants']['Row'];
 export type ProfileRow = Database['public']['Tables']['profiles']['Row'];

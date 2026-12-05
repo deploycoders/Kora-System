@@ -189,7 +189,9 @@ export async function getProductById(
     .maybeSingle();
 }
 
-export type ProductPricingSummary = Pick<ProductRow, 'id' | 'name' | 'price_usd' | 'is_active'>;
+export type ProductPricingSummary = Pick<ProductRow, 'id' | 'name' | 'price_usd' | 'is_active'> & {
+  quantity_decimals?: number | null;
+};
 
 export async function getProductsByIds(
   client: AppSupabaseClient,
@@ -202,7 +204,7 @@ export async function getProductsByIds(
 
   const { data, error } = await client
     .from('products')
-    .select('id, name, price_usd, is_active')
+    .select('id, name, price_usd, is_active, quantity_decimals')
     .eq('tenant_id', tenantId)
     .in('id', productIds);
 
@@ -241,7 +243,8 @@ export async function getInventoryMovements(
         name,
         sku,
         unit,
-        stock_qty
+        stock_qty,
+        quantity_decimals
       ),
       suppliers!fk_inventory_movements_tenant_supplier (
         id,

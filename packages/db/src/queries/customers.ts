@@ -77,6 +77,15 @@ export async function setCustomerActive(client: AppSupabaseClient, tenantId: str
   });
 }
 
+export const getTenantCustomerPurchaseSummaries = (
+  client: AppSupabaseClient,
+  tenantId: string
+) =>
+  client
+    .from('customer_purchase_summary')
+    .select('*')
+    .eq('tenant_id', tenantId);
+
 export const getCustomerPurchaseSummary = (client: AppSupabaseClient, tenantId: string, customerId: string) =>
   client.from('customer_purchase_summary').select('*').eq('tenant_id', tenantId).eq('customer_id', customerId);
 

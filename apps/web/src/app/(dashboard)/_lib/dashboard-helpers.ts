@@ -135,7 +135,10 @@ export function formatDashboardPaymentMethod(method: string, currency: string): 
   if (normalizedMethod === 'cash_usd' || (normalizedMethod === 'cash' && normalizedCurrency === 'USD')) {
     return 'Efectivo USD';
   }
-  if (normalizedMethod === 'cash_bs' || (normalizedMethod === 'cash' && normalizedCurrency === 'VES')) {
+  if (
+    normalizedMethod === 'cash_bs' ||
+    (normalizedMethod === 'cash' && (normalizedCurrency === 'BS' || normalizedCurrency === 'VES'))
+  ) {
     return 'Efectivo Bs.';
   }
   if (normalizedMethod === 'pago_movil' || normalizedMethod === 'pago_movil_bs') {
@@ -144,14 +147,29 @@ export function formatDashboardPaymentMethod(method: string, currency: string): 
   if (normalizedMethod === 'transfer' || normalizedMethod === 'transfer_bs') {
     return 'Transferencia Bs.';
   }
+  if (
+    normalizedMethod === 'card' ||
+    normalizedMethod === 'card_usd' ||
+    normalizedMethod === 'card_bs' ||
+    normalizedMethod === 'pos'
+  ) {
+    if (normalizedMethod === 'card_usd' || normalizedCurrency === 'USD') {
+      return 'Tarjeta USD';
+    }
+    if (
+      normalizedMethod === 'card_bs' ||
+      normalizedCurrency === 'BS' ||
+      normalizedCurrency === 'VES'
+    ) {
+      return 'Tarjeta Bs.';
+    }
+    return 'Tarjeta';
+  }
   if (normalizedMethod === 'usdt') {
     return 'USDT';
   }
   if (normalizedMethod === 'zelle') {
     return 'Zelle';
-  }
-  if (normalizedMethod === 'card' || normalizedMethod === 'pos') {
-    return 'Punto de venta';
   }
   return `${method}${currency ? ` (${normalizedCurrency})` : ''}`;
 }

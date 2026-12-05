@@ -27,6 +27,7 @@ import {
   type DeliveryNoteRow,
   type ProductStockAlertRow,
 } from '@kora/db';
+import { formatProductQuantityValue } from '@kora/domain';
 import { loadTenantEffectiveRates } from '@/lib/rates/tenant-rates-resolver';
 import {
   Badge,
@@ -637,6 +638,7 @@ export default async function DashboardPage() {
                 {stockAlerts.slice(0, 6).map((alert) => {
                   const stockQty = Number(alert.stock_qty ?? 0);
                   const minQty = Number(alert.min_stock_alert ?? 0);
+                  const missingQty = Number(alert.missing_quantity ?? 0);
                   const ratioPct =
                     minQty > 0
                       ? Math.max(0, Math.min(100, Math.round((stockQty / minQty) * 100)))
@@ -654,10 +656,13 @@ export default async function DashboardPage() {
                             {alert.name}
                           </div>
                           <div className="mt-0.5 text-[11px] text-(--fg-muted)">
-                            Mínimo: <span className="font-mono tabular-nums">{minQty}</span>{' '}
+                            Mínimo:{' '}
+                            <span className="font-mono tabular-nums">
+                              {formatProductQuantityValue(minQty, 4)}
+                            </span>{' '}
                             {alert.unit} · Faltan{' '}
                             <span className="font-mono font-semibold tabular-nums text-(--danger-fg)">
-                              {alert.missing_quantity}
+                              {formatProductQuantityValue(missingQty, 4)} {alert.unit}
                             </span>
                           </div>
                         </div>
@@ -665,7 +670,7 @@ export default async function DashboardPage() {
                         <div className="shrink-0 text-right">
                           <Badge variant={isOutOfStock ? 'danger' : 'warning'}>
                             <span className="font-mono tabular-nums">
-                              {stockQty} {alert.unit}
+                              {formatProductQuantityValue(stockQty, 4)} {alert.unit}
                             </span>
                           </Badge>
                         </div>

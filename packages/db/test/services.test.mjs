@@ -4,6 +4,7 @@ import { registerExchangeRate } from '../src/queries/rates.ts';
 import {
   getProducts,
   getProductById,
+  getProductsByIds,
   getInventoryMovements,
   registerInventoryMovement,
   getProductCategories,
@@ -23,6 +24,7 @@ import {
 import {
   getCustomers,
   getCustomerById,
+  getTenantCustomerPurchaseSummaries,
   getCustomerPurchaseSummary,
   getCustomerPurchaseHistory,
   getCustomerProductPurchaseSummary,
@@ -248,12 +250,18 @@ test('customer reads filter/search the table and query the three generated views
   const client = createMockClient();
   await getCustomers(client, 'tenant-1', { active: false, search: 'id-1' });
   await getCustomerById(client, 'tenant-1', 'customer-1');
+  await getTenantCustomerPurchaseSummaries(client, 'tenant-1');
   await getCustomerPurchaseSummary(client, 'tenant-1', 'customer-1');
   await getCustomerPurchaseHistory(client, 'tenant-1', 'customer-1');
   await getCustomerProductPurchaseSummary(client, 'tenant-1', 'customer-1');
 
   assert.deepEqual(client.calls.filter((call) => call.kind === 'from').map((call) => call.table), [
-    'customers', 'customers', 'customer_purchase_summary', 'customer_purchase_history', 'customer_product_purchase_summary',
+    'customers',
+    'customers',
+    'customer_purchase_summary',
+    'customer_purchase_summary',
+    'customer_purchase_history',
+    'customer_product_purchase_summary',
   ]);
   assert.ok(client.calls.some((call) => call.kind === 'or' && call.value.includes('document_id')));
 });
@@ -447,17 +455,73 @@ test('GAP-06: cash session summary matches close_cash_register SQL across voided
   // cash_bs = 1000 + 500 - 50 - 200 = 1250
   // pago_movil_bs = 400 - 0 = 400
   // transfer_bs = 0 - 0 = 0
+  // card_usd = 0 - 0 = 0
+  // card_bs = 0 - 0 = 0
   // usdt = 15 - 15 = 0
   assert.deepEqual(summary.data.expectedSummary, {
     cash_usd: 118,
     cash_bs: 1250,
     pago_movil_bs: 400,
     transfer_bs: 0,
+    card_usd: 0,
+    card_bs: 0,
     usdt: 0,
   });
 
   // totalExpectedUsd = 100 + (1000/50=20) + (20+8+10+15=53) - (2+1=3) - (4+15=19) = 151.00
   assert.equal(summary.data.totalExpectedUsd, 151);
+});
+
+test('card payment & refund channels: card_usd and card_bs stay separated from physical cash in session summary', async () => {
+  const sessionRow = {
+    id: 'session-card',
+    tenant_id: 'tenant-1',
+    closed_at: null,
+    opening_cash_usd: 40,
+    opening_cash_bs: 500,
+    opening_rate_bcv_usd: 50, // = $10
+  };
+  const paymentRows = [
+    { id: 'p1', tenant_id: 'tenant-1', session_id: 'session-card', payment_kind: 'sale_payment', method: 'card', currency: 'USD', amount_original: 35, amount_usd_equivalent: 35, is_voided: false },
+    { id: 'p2', tenant_id: 'tenant-1', session_id: 'session-card', payment_kind: 'sale_payment', method: 'card', currency: 'BS', amount_original: 1000, amount_usd_equivalent: 20, is_voided: false },
+    { id: 'p3', tenant_id: 'tenant-1', session_id: 'session-card', payment_kind: 'sale_payment', method: 'cash_usd', currency: 'USD', amount_original: 15, amount_usd_equivalent: 15, is_voided: false },
+  ];
+  const refundRows = [
+    { id: 'r1', tenant_id: 'tenant-1', session_id: 'session-card', method: 'card', currency: 'USD', amount_original: 5, amount_usd_equivalent: 5 },
+    { id: 'r2', tenant_id: 'tenant-1', session_id: 'session-card', method: 'card', currency: 'BS', amount_original: 250, amount_usd_equivalent: 5 },
+  ];
+
+  const client = createMockClient();
+  client.from = (table) => {
+    const result =
+      table === 'cash_register_sessions'
+        ? [sessionRow]
+        : table === 'payments'
+          ? paymentRows
+          : table === 'delivery_note_refunds'
+            ? refundRows
+            : [];
+    const query = {
+      select() { return query; }, eq() { return query; }, order() { return query; }, limit() { return query; },
+      maybeSingle() { return Promise.resolve({ data: result[0] ?? null, error: null }); },
+      then(resolve, reject) { return Promise.resolve({ data: result, error: null }).then(resolve, reject); },
+    };
+    return query;
+  };
+
+  const summary = await getCashRegisterSessionSummary(client, 'tenant-1', 'session-card');
+  assert.equal(summary.error, null);
+  assert.deepEqual(summary.data.expectedSummary, {
+    cash_usd: 55, // 40 apertura + 15 efectivo USD (NO incluye tarjeta USD)
+    cash_bs: 500, // 500 apertura (NO incluye tarjeta BS)
+    pago_movil_bs: 0,
+    transfer_bs: 0,
+    card_usd: 30, // 35 - 5 reembolso tarjeta USD
+    card_bs: 750, // 1000 - 250 reembolso tarjeta BS
+    usdt: 0,
+  });
+  // 40 + 10 + (35 + 20 + 15) - (5 + 5) = 110.00
+  assert.equal(summary.data.totalExpectedUsd, 110);
 });
 
 test('platform admin and tenant subscription helpers invoke exact contracts', async () => {
@@ -603,7 +667,12 @@ test('platform tenant, subscription, and audit log wrappers invoke exact tables 
     {
       kind: 'rpc',
       name: 'platform_replace_subscription',
-      args: { p_tenant_id: 'tenant-1', p_billing_option_id: 'opt-2', p_notes: 'Upgrade' },
+      args: {
+        p_tenant_id: 'tenant-1',
+        p_billing_option_id: 'opt-2',
+        p_notes: 'Upgrade',
+        p_mode: 'scheduled',
+      },
     },
     {
       kind: 'rpc',
@@ -611,6 +680,57 @@ test('platform tenant, subscription, and audit log wrappers invoke exact tables 
       args: { p_tenant_id: 'tenant-1', p_new_status: 'suspended', p_reason: 'Falta de pago' },
     },
   ]);
+});
+
+test('replacePlatformSubscription invoca la firma SQL de 4 parámetros con p_mode scheduled/immediate y rechaza modalidades inválidas', async () => {
+  const client = createMockClient({ rpcResult: { data: 'sub-new', error: null } });
+
+  await replacePlatformSubscription(client, {
+    tenantId: 'tenant-1',
+    billingOptionId: 'opt-pro',
+    notes: 'Cambio inmediato',
+    mode: 'immediate',
+  });
+
+  await replacePlatformSubscription(client, {
+    tenantId: 'tenant-1',
+    billingOptionId: 'opt-basic',
+    mode: 'scheduled',
+  });
+
+  assert.deepEqual(client.calls.filter((call) => call.kind === 'rpc'), [
+    {
+      kind: 'rpc',
+      name: 'platform_replace_subscription',
+      args: {
+        p_tenant_id: 'tenant-1',
+        p_billing_option_id: 'opt-pro',
+        p_notes: 'Cambio inmediato',
+        p_mode: 'immediate',
+      },
+    },
+    {
+      kind: 'rpc',
+      name: 'platform_replace_subscription',
+      args: {
+        p_tenant_id: 'tenant-1',
+        p_billing_option_id: 'opt-basic',
+        p_notes: null,
+        p_mode: 'scheduled',
+      },
+    },
+  ]);
+
+  assert.throws(
+    () =>
+      replacePlatformSubscription(client, {
+        tenantId: 'tenant-1',
+        billingOptionId: 'opt-pro',
+        // @ts-expect-error validación defensiva en tiempo de ejecución
+        mode: 'instant',
+      }),
+    /Modalidad de cambio de suscripción inválida/
+  );
 });
 
 test('GAP-01/02/03/04/07/08: new @kora/db wrappers invoke exact tenant-scoped tables and RPC contracts', async () => {
@@ -712,4 +832,28 @@ test('POST-01: getPlatformAuditLogs includes tenant-scoped entity events (tenant
       (call) => call.kind === 'eq' && call.column === 'tenant_id' && call.value === 'not-a-uuid,evil()'
     )
   );
+});
+
+test('Generalización catálogo (db): getInventoryMovements y getProductsByIds seleccionan quantity_decimals del producto', async () => {
+  const invClient = createMockClient();
+  let capturedSelect = '';
+  const origFrom = invClient.from;
+  invClient.from = (table) => {
+    const query = origFrom(table);
+    const origSelect = query.select;
+    query.select = (columns, ...rest) => {
+      capturedSelect = String(columns ?? '');
+      return origSelect.call(query, columns, ...rest);
+    };
+    query.in = () => query;
+    return query;
+  };
+
+  await getInventoryMovements(invClient, 'tenant-1', { limit: 10 });
+  assert.match(capturedSelect, /quantity_decimals/);
+  assert.match(capturedSelect, /unit/);
+
+  capturedSelect = '';
+  await getProductsByIds(invClient, 'tenant-1', ['prod-1']);
+  assert.match(capturedSelect, /quantity_decimals/);
 });

@@ -5,7 +5,8 @@ import { createClient } from '@/lib/supabase/server';
 import { requireTenantRole } from '@/lib/permissions/authorize';
 import { toBackendError } from '@/lib/errors/backend-error';
 import { TENANT_COOKIE_NAME } from '@/lib/tenant/cookie';
-import { getAuditLogs } from '@kora/db';
+import { getAuditLogs, getTenantMembers } from '@kora/db';
+import { isBusinessOriginatedAuditLog } from '@/lib/audit/origin-filter';
 
 const AUDIT_ROLES = ['owner', 'admin'] as const;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -99,10 +100,16 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const membersResult = await getTenantMembers(supabase, resolvedTenantId);
+  const members = Array.isArray(membersResult.data) ? membersResult.data : [];
+  const memberUserIds = members.map((member) => member.user_id).filter(Boolean);
+  const tenantMemberIds = memberUserIds.length > 0 ? new Set(memberUserIds) : null;
+
   const result = await getAuditLogs(supabase, resolvedTenantId, {
     from: fromIso,
     to: toIso,
     actorId: actorIdParam || undefined,
+    allowedActorIds: memberUserIds.length > 0 ? memberUserIds : undefined,
     action: actionParam || undefined,
     entityType: entityTypeParam || undefined,
     page,
@@ -118,14 +125,22 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const fetched = result.data ?? [];
+  const businessLogs = fetched.filter((log) =>
+    isBusinessOriginatedAuditLog(log, { tenantMemberIds })
+  );
+  const excludedCount = fetched.length - businessLogs.length;
+  const total = Math.max(0, result.count - excludedCount);
+  const totalPages = Math.max(1, Math.ceil(total / result.pageSize));
+
   return NextResponse.json({
-    data: result.data ?? [],
+    data: businessLogs,
     pagination: {
       page: result.page,
       pageSize: result.pageSize,
-      total: result.count,
-      totalPages: result.totalPages,
-      hasNextPage: result.hasNextPage,
+      total,
+      totalPages,
+      hasNextPage: result.page < totalPages,
       hasPrevPage: result.hasPrevPage,
     },
   });

@@ -532,7 +532,7 @@ export default function DashboardShell({
                       <button
                         type="submit"
                         role="menuitem"
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-(--danger-fg) hover:bg-(--danger-bg) transition-colors"
+                        className="flex w-full items-center gap-2 cursor-pointer rounded-lg px-2.5 py-2 text-left text-xs font-medium text-(--danger-fg) hover:bg-(--danger-bg) transition-colors"
                       >
                         <LogOut className="size-3.5" />
                         Cerrar Sesión

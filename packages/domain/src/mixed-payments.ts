@@ -7,12 +7,32 @@ export const CanonicalSqlPaymentMethodSchema = z.enum([
   'pago_movil',
   'transfer_bs',
   'usdt',
+  'card',
 ]);
 export type CanonicalSqlPaymentMethod = z.infer<typeof CanonicalSqlPaymentMethodSchema>;
 
 export const CanonicalSqlPaymentCurrencySchema = z.enum(['USD', 'BS', 'USDT']);
 export type CanonicalSqlPaymentCurrency = z.infer<typeof CanonicalSqlPaymentCurrencySchema>;
 
+/**
+ * Monedas válidas por método de pago canónico en PostgreSQL.
+ * `card` admite de forma independiente `BS` o `USD` (sin duplicar el método).
+ */
+export const CANONICAL_PAYMENT_METHOD_ALLOWED_CURRENCIES: Record<
+  CanonicalSqlPaymentMethod,
+  readonly CanonicalSqlPaymentCurrency[]
+> = {
+  cash_usd: ['USD'],
+  cash_bs: ['BS'],
+  pago_movil: ['BS'],
+  transfer_bs: ['BS'],
+  usdt: ['USDT'],
+  card: ['BS', 'USD'],
+};
+
+/**
+ * Moneda predeterminada por método de pago canónico.
+ */
 export const CANONICAL_PAYMENT_METHOD_CURRENCY: Record<
   CanonicalSqlPaymentMethod,
   CanonicalSqlPaymentCurrency
@@ -22,7 +42,16 @@ export const CANONICAL_PAYMENT_METHOD_CURRENCY: Record<
   pago_movil: 'BS',
   transfer_bs: 'BS',
   usdt: 'USDT',
+  card: 'BS',
 };
+
+export function isAllowedCanonicalPaymentCurrency(
+  method: CanonicalSqlPaymentMethod,
+  currency: CanonicalSqlPaymentCurrency
+): boolean {
+  const allowed = CANONICAL_PAYMENT_METHOD_ALLOWED_CURRENCIES[method];
+  return Boolean(allowed && allowed.includes(currency));
+}
 
 const SQL_TO_DOMAIN_PAYMENT_METHOD: Record<CanonicalSqlPaymentMethod, PaymentMethod> = {
   cash_usd: 'CASH_USD',
@@ -30,6 +59,7 @@ const SQL_TO_DOMAIN_PAYMENT_METHOD: Record<CanonicalSqlPaymentMethod, PaymentMet
   pago_movil: 'PAGO_MOVIL',
   transfer_bs: 'TRANSFER_VES',
   usdt: 'USDT_BINANCE',
+  card: 'CARD',
 };
 
 export interface CanonicalPaymentLineInput {
@@ -54,6 +84,7 @@ export const ElectronicPaymentMethodSchema = z.enum([
   'PAGO_MOVIL',
   'TRANSFER_VES',
   'USDT_BINANCE',
+  'CARD',
 ]);
 export type ElectronicPaymentMethod = z.infer<typeof ElectronicPaymentMethodSchema>;
 
@@ -63,6 +94,7 @@ export const PaymentMethodSchema = z.enum([
   'PAGO_MOVIL',
   'TRANSFER_VES',
   'USDT_BINANCE',
+  'CARD',
 ]);
 export type PaymentMethod = z.infer<typeof PaymentMethodSchema>;
 
@@ -187,8 +219,7 @@ export function reconcileCanonicalPayments(
   let lastCashRate: number | null = null;
 
   for (const payment of payments) {
-    const expectedCurrency = CANONICAL_PAYMENT_METHOD_CURRENCY[payment.method];
-    if (!expectedCurrency || expectedCurrency !== payment.currency) {
+    if (!isAllowedCanonicalPaymentCurrency(payment.method, payment.currency)) {
       throw new Error('La moneda no corresponde al método de pago seleccionado');
     }
     if (!Number.isFinite(payment.amountOriginal) || payment.amountOriginal <= 0) {

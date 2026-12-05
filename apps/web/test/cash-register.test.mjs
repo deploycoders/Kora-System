@@ -260,11 +260,13 @@ test('4) Estados de caja y parseo de arqueo persistido: distingue sin caja, caja
     cash_bs: 2500,
     pago_movil_bs: 300,
     transfer_bs: 0,
+    card_usd: 0,
+    card_bs: 0,
     usdt: 10,
   });
 });
 
-test('5) Cierre correcto (incluso con suscripción vencida): invoca close_cash_register con los 5 canales exactos y notas', async () => {
+test('5) Cierre correcto (incluso con suscripción vencida): invoca close_cash_register con los 7 canales exactos y notas', async () => {
   testState.cookieStore = createMemoryCookieStore({ kora_tenant_id: TENANT_A });
   const mock = createMockSupabase({
     user: USER_OWNER,
@@ -296,6 +298,8 @@ test('5) Cierre correcto (incluso con suscripción vencida): invoca close_cash_r
       cash_bs: '500',
       pago_movil_bs: '300',
       transfer_bs: '0',
+      card_usd: '25',
+      card_bs: '1000',
       usdt: '0',
       closing_rate_bcv_usd: '50',
       notes: 'QA cierre de turno',
@@ -316,6 +320,8 @@ test('5) Cierre correcto (incluso con suscripción vencida): invoca close_cash_r
       cash_bs: 500,
       pago_movil_bs: 300,
       transfer_bs: 0,
+      card_usd: 25,
+      card_bs: 1000,
       usdt: 0,
     },
     p_closing_rate_bcv_usd: 50,
@@ -323,36 +329,42 @@ test('5) Cierre correcto (incluso con suscripción vencida): invoca close_cash_r
   });
 });
 
-test('6) Diferencias entre efectivo esperado y contado: calcula exacto, sobrante (+) y faltante (-) coherente con SQL', () => {
+test('6) Diferencias entre efectivo esperado y contado: calcula exacto, sobrante (+) y faltante (-) coherente con SQL (incluye tarjeta USD/BS)', () => {
   const expected = {
     cash_usd: 55,
     cash_bs: 500,
     pago_movil_bs: 300,
     transfer_bs: 0,
+    card_usd: 20,
+    card_bs: 500, // = $10 @ 50
     usdt: 0,
   };
-  // Total esperado USD = 55 + (500 + 300) / 50 = 71.00
+  // Total esperado USD = 55 + 20 + (500 + 300 + 500) / 50 = 101.00
   const countedWithDiff = {
     cash_usd: 53, // -2.00 faltante USD
     cash_bs: 600, // +100.00 Bs sobrante (= +2.00 USD @ 50)
     pago_movil_bs: 250, // -50.00 Bs faltante (= -1.00 USD @ 50)
     transfer_bs: 0,
+    card_usd: 20, // 0
+    card_bs: 550, // +50.00 Bs sobrante (= +1.00 USD @ 50)
     usdt: 0,
   };
 
-  const preview = cashHelpers.computeClosingPreview(expected, countedWithDiff, 50, 71);
+  const preview = cashHelpers.computeClosingPreview(expected, countedWithDiff, 50, 101);
   assert.deepEqual(preview.diff, {
     cash_usd: -2,
     cash_bs: 100,
     pago_movil_bs: -50,
     transfer_bs: 0,
+    card_usd: 0,
+    card_bs: 50,
     usdt: 0,
   });
-  assert.equal(preview.totalCountedUsd, 70);
-  assert.equal(preview.totalDiffUsd, -1);
+  assert.equal(preview.totalCountedUsd, 101);
+  assert.equal(preview.totalDiffUsd, 0);
 
-  const exactPreview = cashHelpers.computeClosingPreview(expected, expected, 50, 71);
-  assert.equal(exactPreview.totalCountedUsd, 71);
+  const exactPreview = cashHelpers.computeClosingPreview(expected, expected, 50, 101);
+  assert.equal(exactPreview.totalCountedUsd, 101);
   assert.equal(exactPreview.totalDiffUsd, 0);
 });
 
@@ -385,6 +397,8 @@ test('7) Cierre duplicado: rechaza cerrar una sesión ya cerrada sin volver a in
       cash_bs: '0',
       pago_movil_bs: '0',
       transfer_bs: '0',
+      card_usd: '0',
+      card_bs: '0',
       usdt: '0',
       closing_rate_bcv_usd: '50',
     })
@@ -453,6 +467,8 @@ test('8) Restricciones de rol, propiedad de caja, entitlement y aislamiento mult
       cash_bs: '0',
       pago_movil_bs: '0',
       transfer_bs: '0',
+      card_usd: '0',
+      card_bs: '0',
       usdt: '0',
       closing_rate_bcv_usd: '50',
     })
@@ -481,6 +497,8 @@ test('8) Restricciones de rol, propiedad de caja, entitlement y aislamiento mult
       cash_bs: '0',
       pago_movil_bs: '0',
       transfer_bs: '0',
+      card_usd: '0',
+      card_bs: '0',
       usdt: '0',
       closing_rate_bcv_usd: '50',
     })
@@ -517,6 +535,8 @@ test('8) Restricciones de rol, propiedad de caja, entitlement y aislamiento mult
       cash_bs: '0',
       pago_movil_bs: '0',
       transfer_bs: '0',
+      card_usd: '0',
+      card_bs: '0',
       usdt: '0',
       closing_rate_bcv_usd: '50',
     })

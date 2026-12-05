@@ -11,11 +11,22 @@ export type AuditLogWithActor = AuditLogRow & {
   } | null;
 };
 
+const SAFE_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export type AuditLogQueryOptions = {
   from?: string;
   to?: string;
   actorId?: string;
+  /**
+   * Padrón de `user_id` pertenecientes al negocio (`tenant_memberships`).
+   * Cuando se indica, excluye en PostgreSQL registros generados por actores
+   * externos al negocio (por ejemplo `platform_admin`), preservando eventos
+   * sin actor (`actor_id IS NULL`) y rechazos de invitación del invitado.
+   */
+  allowedActorIds?: readonly string[];
   action?: string;
+  actions?: readonly string[];
   entityType?: string;
   page?: number;
   pageSize?: number;
@@ -46,6 +57,30 @@ export async function getAuditLogs(
   const rangeFrom = (page - 1) * pageSize;
   const rangeTo = rangeFrom + pageSize - 1;
 
+  const validAllowedActorIds =
+    options.allowedActorIds && options.allowedActorIds.length > 0
+      ? Array.from(
+          new Set(
+            options.allowedActorIds
+              .map((id) => id.trim())
+              .filter((id) => SAFE_UUID_RE.test(id))
+          )
+        )
+      : null;
+
+  if (options.actorId && validAllowedActorIds && !validAllowedActorIds.includes(options.actorId)) {
+    return {
+      data: [],
+      count: 0,
+      page,
+      pageSize,
+      totalPages: 1,
+      hasNextPage: false,
+      hasPrevPage: false,
+      error: null,
+    };
+  }
+
   let query = client
     .from('audit_logs')
     .select(
@@ -69,9 +104,15 @@ export async function getAuditLogs(
   }
   if (options.actorId) {
     query = query.eq('actor_id', options.actorId);
+  } else if (validAllowedActorIds && validAllowedActorIds.length > 0) {
+    query = query.or(
+      `actor_id.in.(${validAllowedActorIds.join(',')}),actor_id.is.null,action.eq.member.invitation_rejected`
+    );
   }
   if (options.action) {
     query = query.eq('action', options.action);
+  } else if (options.actions && options.actions.length > 0) {
+    query = query.in('action', [...options.actions]);
   }
   if (options.entityType) {
     query = query.eq('entity_type', options.entityType);

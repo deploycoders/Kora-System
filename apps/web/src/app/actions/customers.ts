@@ -42,6 +42,17 @@ async function customerWriteContext() {
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function validateOptionalEmail(email: string | null | undefined): string | null {
+  if (!email) return null;
+  if (email.length > 254 || !EMAIL_RE.test(email)) {
+    return 'El correo electrónico no tiene un formato válido';
+  }
+  return null;
+}
+
 function customerInput(formData: FormData): CustomerInput {
   return {
     name: String(formData.get('name') ?? '').trim(),
@@ -66,6 +77,7 @@ async function finishCustomerWrite(
     };
   }
   revalidatePath('/clientes');
+  revalidatePath('/clientes', 'layout');
   revalidatePath('/ventas');
 
   if (operation === 'create' && createdInput && typeof data === 'string' && data.trim()) {
@@ -92,6 +104,8 @@ export async function createCustomerAction(
 ): Promise<CustomerActionState> {
   const input = customerInput(formData);
   if (!input.name) return { error: 'El nombre del cliente es obligatorio' };
+  const emailError = validateOptionalEmail(input.email);
+  if (emailError) return { error: emailError };
   const context = await customerWriteContext();
   if ('error' in context) return { error: context.error };
   return finishCustomerWrite(
@@ -107,9 +121,11 @@ export async function updateCustomerAction(
 ): Promise<CustomerActionState> {
   const customerId = String(formData.get('customer_id') ?? '').trim();
   const input = customerInput(formData);
-  if (!customerId || !input.name) {
+  if (!customerId || !UUID_RE.test(customerId) || !input.name) {
     return { error: 'Identificador y nombre del cliente son obligatorios' };
   }
+  const emailError = validateOptionalEmail(input.email);
+  if (emailError) return { error: emailError };
   const context = await customerWriteContext();
   if ('error' in context) return { error: context.error };
   return finishCustomerWrite(

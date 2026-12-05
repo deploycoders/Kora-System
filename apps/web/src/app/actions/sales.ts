@@ -7,9 +7,9 @@ import { createClient } from '@/lib/supabase/server';
 import {
   createDeliveryNote,
   getProductsByIds,
+  isAllowedSqlPaymentCurrency,
   registerDeliveryNoteRefund,
   SQL_PAYMENT_CURRENCIES,
-  SQL_PAYMENT_METHOD_CURRENCY,
   SQL_PAYMENT_METHODS,
   voidDeliveryNote,
   type AppRole,
@@ -22,6 +22,7 @@ import {
   convertToUsd,
   reconcileCanonicalPayments,
   roundMoney,
+  validateQuantityPrecision,
 } from '@kora/domain';
 import { requireTenantRole } from '@/lib/permissions/authorize';
 import { mapSupabaseError, toBackendError } from '@/lib/errors/backend-error';
@@ -106,13 +107,13 @@ function validateAndBuildPayment(raw: {
   if (!isSqlPaymentMethod(methodRaw)) {
     return {
       error:
-        'El método de pago no es válido. Usa cash_usd, cash_bs, pago_movil, transfer_bs o usdt.',
+        'El método de pago no es válido. Usa cash_usd, cash_bs, pago_movil, transfer_bs, usdt o card.',
     };
   }
   if (!isSqlPaymentCurrency(currencyRaw)) {
     return { error: 'La moneda del pago no es válida. Usa USD, BS o USDT.' };
   }
-  if (SQL_PAYMENT_METHOD_CURRENCY[methodRaw] !== currencyRaw) {
+  if (!isAllowedSqlPaymentCurrency(methodRaw, currencyRaw)) {
     return { error: 'La moneda no corresponde al método de pago seleccionado' };
   }
 
@@ -279,6 +280,7 @@ export async function createDeliveryNoteAction(
 
   const itemRowCount = Math.max(productIds.length, qtys.length, prices.length);
   const items: DeliveryNoteItemInput[] = [];
+  const rawQtyByProductId = new Map<string, string>();
   const seenProductIds = new Set<string>();
 
   for (let index = 0; index < itemRowCount; index += 1) {
@@ -304,6 +306,7 @@ export async function createDeliveryNoteAction(
     if (qty === null || qty <= 0) {
       return { error: 'Cada línea debe tener una cantidad positiva' };
     }
+    rawQtyByProductId.set(productId, qtyRaw);
 
     const item: DeliveryNoteItemInput = { productId, qty };
     if (priceRaw) {
@@ -346,20 +349,38 @@ export async function createDeliveryNoteAction(
     return { error: 'No se pudieron validar los productos de la venta. Intenta nuevamente.' };
   }
 
-  const activeProductsById = new Map<string, number>();
+  const activeProductsById = new Map<
+    string,
+    { name: string; priceUsd: number; quantityDecimals: number | null }
+  >();
   for (const product of catalogProducts) {
     if (product.is_active) {
-      activeProductsById.set(product.id, Number(product.price_usd));
+      activeProductsById.set(product.id, {
+        name: product.name,
+        priceUsd: Number(product.price_usd),
+        quantityDecimals:
+          typeof product.quantity_decimals === 'number' ? product.quantity_decimals : null,
+      });
     }
   }
 
   let subtotalUsd = 0;
   for (const item of items) {
-    const catalogPrice = activeProductsById.get(item.productId);
-    if (catalogPrice === undefined || !Number.isFinite(catalogPrice)) {
+    const catalogProduct = activeProductsById.get(item.productId);
+    if (!catalogProduct || !Number.isFinite(catalogProduct.priceUsd)) {
       return { error: 'Uno o más productos no existen o están inactivos en este negocio' };
     }
-    const effectiveUnitPrice = item.unitPriceUsd ?? catalogPrice;
+    if (catalogProduct.quantityDecimals !== null) {
+      const precisionCheck = validateQuantityPrecision(
+        rawQtyByProductId.get(item.productId) ?? item.qty,
+        catalogProduct.quantityDecimals,
+        { allowZero: false, label: `La cantidad de "${catalogProduct.name}"` }
+      );
+      if (!precisionCheck.ok) {
+        return { error: precisionCheck.error };
+      }
+    }
+    const effectiveUnitPrice = item.unitPriceUsd ?? catalogProduct.priceUsd;
     const lineTotal = roundMoney(item.qty * effectiveUnitPrice);
     subtotalUsd = roundMoney(subtotalUsd + lineTotal);
   }
@@ -475,13 +496,13 @@ export async function registerDeliveryNoteRefundAction(
   if (!isSqlPaymentMethod(methodRaw)) {
     return {
       error:
-        'El método de devolución no es válido. Usa cash_usd, cash_bs, pago_movil, transfer_bs o usdt.',
+        'El método de devolución no es válido. Usa cash_usd, cash_bs, pago_movil, transfer_bs, usdt o card.',
     };
   }
   if (!isSqlPaymentCurrency(currency)) {
     return { error: 'La moneda de devolución no es válida. Usa USD, BS o USDT.' };
   }
-  if (SQL_PAYMENT_METHOD_CURRENCY[methodRaw] !== currency) {
+  if (!isAllowedSqlPaymentCurrency(methodRaw, currency)) {
     return { error: 'La moneda no corresponde al método de devolución seleccionado' };
   }
 
@@ -513,5 +534,7 @@ export async function registerDeliveryNoteRefundAction(
   }
 
   revalidatePath('/ventas');
+  revalidatePath('/caja');
+  revalidatePath('/reportes');
   return { success: true };
 }

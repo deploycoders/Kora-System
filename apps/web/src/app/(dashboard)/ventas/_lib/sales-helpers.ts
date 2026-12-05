@@ -6,7 +6,14 @@ import {
   type SqlPaymentCurrency,
   type SqlPaymentMethod,
 } from '@kora/db';
-import { getCaracasDayBoundsIso, roundMoney } from '@kora/domain';
+import {
+  formatProductQuantityValue,
+  getCaracasDayBoundsIso,
+  getQuantityInputStep,
+  roundMoney,
+  stepQuantityByPrecision,
+  validateQuantityPrecision,
+} from '@kora/domain';
 import {
   filterItemsByNormalizedQuery,
   normalizeSearchText,
@@ -24,6 +31,7 @@ export const PAYMENT_METHOD_OPTIONS: ReadonlyArray<{
   label: string;
   shortLabel: string;
   currency: SqlPaymentCurrency;
+  allowedCurrencies: readonly SqlPaymentCurrency[];
   supportsReference: boolean;
 }> = [
   {
@@ -31,6 +39,7 @@ export const PAYMENT_METHOD_OPTIONS: ReadonlyArray<{
     label: 'Efectivo USD',
     shortLabel: 'Efectivo $',
     currency: 'USD',
+    allowedCurrencies: ['USD'],
     supportsReference: false,
   },
   {
@@ -38,6 +47,7 @@ export const PAYMENT_METHOD_OPTIONS: ReadonlyArray<{
     label: 'Efectivo Bs.',
     shortLabel: 'Efectivo Bs.',
     currency: 'BS',
+    allowedCurrencies: ['BS'],
     supportsReference: false,
   },
   {
@@ -45,6 +55,7 @@ export const PAYMENT_METHOD_OPTIONS: ReadonlyArray<{
     label: 'Pago móvil (Bs.)',
     shortLabel: 'Pago móvil',
     currency: 'BS',
+    allowedCurrencies: ['BS'],
     supportsReference: true,
   },
   {
@@ -52,6 +63,15 @@ export const PAYMENT_METHOD_OPTIONS: ReadonlyArray<{
     label: 'Transferencia Bs.',
     shortLabel: 'Transferencia',
     currency: 'BS',
+    allowedCurrencies: ['BS'],
+    supportsReference: true,
+  },
+  {
+    value: 'card',
+    label: 'Tarjeta',
+    shortLabel: 'Tarjeta',
+    currency: 'BS',
+    allowedCurrencies: ['BS', 'USD'],
     supportsReference: true,
   },
   {
@@ -59,12 +79,20 @@ export const PAYMENT_METHOD_OPTIONS: ReadonlyArray<{
     label: 'USDT',
     shortLabel: 'USDT',
     currency: 'USDT',
+    allowedCurrencies: ['USDT'],
     supportsReference: true,
   },
 ];
 
-export function formatPaymentMethodLabel(method: string): string {
-  const found = PAYMENT_METHOD_OPTIONS.find((opt) => opt.value === method);
+export function formatPaymentMethodLabel(method: string, currency?: string | null): string {
+  const normalizedMethod = String(method || '').toLowerCase();
+  const normalizedCurrency = String(currency || '').toUpperCase();
+  if (normalizedMethod === 'card') {
+    if (normalizedCurrency === 'USD') return 'Tarjeta USD';
+    if (normalizedCurrency === 'BS' || normalizedCurrency === 'VES') return 'Tarjeta Bs.';
+    return 'Tarjeta';
+  }
+  const found = PAYMENT_METHOD_OPTIONS.find((opt) => opt.value === normalizedMethod);
   if (found) return found.label;
   return method;
 }
@@ -103,15 +131,11 @@ export function formatSalesDateTime(isoValue: string): string {
 }
 
 export function formatProductQuantity(qty: number, decimals: number = 0): string {
-  const safeDecimals = Math.max(0, Math.min(4, Math.floor(Number(decimals) || 0)));
-  return Number(qty).toLocaleString('es-VE', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: safeDecimals,
-  });
+  return formatProductQuantityValue(qty, decimals);
 }
 
 /**
- * Incrementa o decrementa la cantidad respetando `quantity_decimals` del producto.
+ * Incrementa o decrementa la cantidad en un delta arbitrario respetando `quantity_decimals`.
  */
 export function stepProductQuantity(
   currentRaw: string,
@@ -121,12 +145,39 @@ export function stepProductQuantity(
   const safeDecimals = Math.max(0, Math.min(4, Math.floor(Number(quantityDecimals) || 0)));
   const current = Number(currentRaw);
   const base = Number.isFinite(current) && current >= 0 ? current : 0;
-  const stepUnit = safeDecimals > 0 && Math.abs(delta) < 1 ? delta : delta;
-  const next = base + stepUnit;
+  const next = base + delta;
   const factor = Math.pow(10, safeDecimals);
   const rounded = Math.round((Math.max(0, next) + Number.EPSILON) * factor) / factor;
   if (rounded <= 0) return '0';
   return safeDecimals === 0 ? String(Math.round(rounded)) : String(rounded);
+}
+
+/**
+ * Incrementa o decrementa la cantidad usando el paso mínimo de precisión del producto:
+ * 0 -> ±1, 1 -> ±0.1, 2 -> ±0.01, 3 -> ±0.001, 4 -> ±0.0001.
+ */
+export function stepProductQuantityByPrecision(
+  currentRaw: string,
+  direction: 1 | -1,
+  quantityDecimals: number = 0
+): string {
+  return stepQuantityByPrecision(currentRaw, direction, quantityDecimals);
+}
+
+export function getProductQuantityInputStep(quantityDecimals: number = 0): string {
+  return getQuantityInputStep(quantityDecimals);
+}
+
+export function validatePosItemQuantity(
+  rawQty: string,
+  quantityDecimals: number = 0,
+  productName?: string
+): string | null {
+  const result = validateQuantityPrecision(rawQty, quantityDecimals, {
+    allowZero: false,
+    label: productName ? `La cantidad de "${productName}"` : 'La cantidad',
+  });
+  return result.ok ? null : result.error;
 }
 
 /**
@@ -272,10 +323,11 @@ export function computeSalesListMetrics(
 export function computeRemainingForPaymentMethod(
   remainingUsd: number,
   method: SqlPaymentMethod,
-  exchangeRateRaw: string
+  exchangeRateRaw: string,
+  currencyOverride?: SqlPaymentCurrency
 ): string {
   if (!Number.isFinite(remainingUsd) || remainingUsd <= 0) return '';
-  const currency = SQL_PAYMENT_METHOD_CURRENCY[method];
+  const currency = currencyOverride ?? SQL_PAYMENT_METHOD_CURRENCY[method];
   if (currency === 'USD' || currency === 'USDT') {
     return roundMoney(remainingUsd).toFixed(2);
   }

@@ -6,15 +6,40 @@ import {
   CANONICAL_PLAN_FEATURE_KEYS,
   PLAN_FEATURE_CATALOG,
   POS_BASIC_PLAN_FEATURES,
+  SUBSCRIPTION_REPLACEMENT_MODES,
   SUPPORTED_BILLING_CURRENCIES,
+  addCalendarMonths,
   computePlanConfigurationWarnings,
+  estimateSubscriptionChangePreview,
   extractCanonicalPlanFeatures,
+  formatSubscriptionStatusLabel,
   getActiveSelectablePlans,
   getRegisteredPeriodsForPlan,
   mergeCanonicalPlanFeatures,
   parsePlanFeaturesFromFormEntries,
+  parseSubscriptionReplacementMode,
+  resolveTenantSubscriptionOverview,
   validateCreateBillingOptionInput,
 } from '../src/platform-plans.ts';
+import {
+  DEFAULT_PRODUCT_UNIT,
+  PRODUCT_UNIT_MAX_LENGTH,
+  SUGGESTED_PRODUCT_UNITS,
+  SUGGESTED_PRODUCT_UNIT_GROUPS,
+  areProductUnitsEqual,
+  canStockFitDecimals,
+  countQuantityDecimals,
+  findSuggestedProductUnit,
+  formatProductQuantityValue,
+  getQuantityInputStep,
+  getQuantityStep,
+  hasHomogeneousUnits,
+  normalizeProductUnit,
+  stepQuantityByPrecision,
+  validateProductUnit,
+  validateQuantityDecimals,
+  validateQuantityPrecision,
+} from '../src/product-units.ts';
 
 // Helper de redondeo idéntico a money.ts
 function roundMoney(amount, decimals = 2) {
@@ -296,4 +321,220 @@ test('Fase 3.23 (domain): validación de periodos, monedas USD/USDT/EUR/VES, pre
   assert.equal(periods.has('monthly'), true);
   assert.equal(periods.has('annual'), true);
   assert.equal(periods.has('quarterly'), false);
+});
+
+test('Tarjeta (domain): CARD se clasifica como electrónico, no genera vuelto y opera en pagos mixtos', () => {
+  assert.equal(isCashPaymentMethod('CARD'), false);
+
+  // Pago completo con tarjeta exacta
+  const exactCard = calculatePaymentBreakdown(25, [
+    { method: 'CARD', amountInOriginalCurrency: 25, exchangeRateUsed: 1, amountInUsd: 25 },
+  ]);
+  assert.equal(exactCard.isValidCombination, true);
+  assert.equal(exactCard.isFullyPaid, true);
+  assert.equal(exactCard.totalCashUsd, 0);
+  assert.equal(exactCard.totalElectronicUsd, 25);
+  assert.equal(exactCard.changeUsd, 0);
+
+  // Pago con tarjeta mayor al total -> inválido (sin vuelto)
+  const excessCard = calculatePaymentBreakdown(25, [
+    { method: 'CARD', amountInOriginalCurrency: 30, exchangeRateUsed: 1, amountInUsd: 30 },
+  ]);
+  assert.equal(excessCard.isValidCombination, false);
+  assert.equal(excessCard.changeUsd, 0);
+
+  // Pago mixto tarjeta + efectivo -> vuelto solo desde efectivo
+  const mixed = calculatePaymentBreakdown(25, [
+    { method: 'CARD', amountInOriginalCurrency: 500, exchangeRateUsed: 50, amountInUsd: 10 },
+    { method: 'CASH_USD', amountInOriginalCurrency: 20, exchangeRateUsed: 1, amountInUsd: 20 },
+  ]);
+  assert.equal(mixed.isValidCombination, true);
+  assert.equal(mixed.isFullyPaid, true);
+  assert.equal(mixed.totalElectronicUsd, 10);
+  assert.equal(mixed.totalCashUsd, 20);
+  assert.equal(mixed.changeUsd, 5);
+});
+
+test('Suscripciones (domain): validación de modalidad scheduled/immediate, sustitución sin acumulación y previsualización de fechas', () => {
+  assert.deepEqual(SUBSCRIPTION_REPLACEMENT_MODES, ['scheduled', 'immediate']);
+
+  assert.deepEqual(parseSubscriptionReplacementMode('scheduled'), { ok: true, value: 'scheduled' });
+  assert.deepEqual(parseSubscriptionReplacementMode(' IMMEDIATE '), { ok: true, value: 'immediate' });
+
+  for (const invalid of ['', 'instant', 'now', 'delayed', null, undefined, 123]) {
+    const res = parseSubscriptionReplacementMode(invalid);
+    assert.equal(res.ok, false);
+  }
+
+  const now = new Date('2026-04-15T12:00:00.000Z');
+  const activeSub = {
+    id: 'sub-active',
+    status: 'active',
+    is_current: false,
+    starts_at: '2026-04-01T12:00:00.000Z',
+    expires_at: '2026-05-01T12:00:00.000Z',
+    created_at: '2026-04-01T12:00:00.000Z',
+  };
+  const pendingSub = {
+    id: 'sub-pending',
+    status: 'pending',
+    is_current: true,
+    starts_at: '2026-05-01T12:00:00.000Z',
+    expires_at: '2026-06-01T12:00:00.000Z',
+    created_at: '2026-04-10T12:00:00.000Z',
+  };
+  const oldCancelled = {
+    id: 'sub-old',
+    status: 'cancelled',
+    is_current: false,
+    starts_at: '2026-02-01T12:00:00.000Z',
+    expires_at: '2026-03-01T12:00:00.000Z',
+    created_at: '2026-02-01T12:00:00.000Z',
+  };
+
+  const overview = resolveTenantSubscriptionOverview([pendingSub, activeSub, oldCancelled], now);
+  assert.equal(overview.current?.id, 'sub-pending');
+  assert.equal(overview.effective?.id, 'sub-active');
+  assert.equal(overview.pendingChange?.id, 'sub-pending');
+  assert.deepEqual(overview.history.map((s) => s.id), ['sub-old']);
+
+  // Programar cuando ya existe cambio pendiente: sustituye usando effective.expires_at (01/05), NO 01/06
+  const scheduledReplace = estimateSubscriptionChangePreview({
+    effective: overview.effective,
+    pendingChange: overview.pendingChange,
+    durationMonths: 3,
+    mode: 'scheduled',
+    now,
+  });
+  assert.equal(scheduledReplace.isDeferred, true);
+  assert.equal(scheduledReplace.replacesPending, true);
+  assert.equal(scheduledReplace.interruptsActive, false);
+  assert.equal(scheduledReplace.startsAt.toISOString(), '2026-05-01T12:00:00.000Z');
+  assert.equal(scheduledReplace.expiresAt.toISOString(), '2026-08-01T12:00:00.000Z');
+
+  // Aplicar inmediatamente: inicia hoy (15/04), interrumpe período activo y reemplaza pendiente
+  const immediateReplace = estimateSubscriptionChangePreview({
+    effective: overview.effective,
+    pendingChange: overview.pendingChange,
+    durationMonths: 1,
+    mode: 'immediate',
+    now,
+  });
+  assert.equal(immediateReplace.isDeferred, false);
+  assert.equal(immediateReplace.replacesPending, true);
+  assert.equal(immediateReplace.interruptsActive, true);
+  assert.equal(immediateReplace.startsAt.toISOString(), '2026-04-15T12:00:00.000Z');
+  assert.equal(immediateReplace.expiresAt.toISOString(), '2026-05-15T12:00:00.000Z');
+
+  // Clamping de fin de mes (31 ene + 1 mes -> 28 feb en año no bisiesto)
+  assert.equal(
+    addCalendarMonths(new Date('2026-01-31T10:00:00.000Z'), 1).toISOString(),
+    '2026-02-28T10:00:00.000Z'
+  );
+
+  // Etiquetas de estado en español
+  assert.equal(formatSubscriptionStatusLabel('active'), 'Activa');
+  assert.equal(formatSubscriptionStatusLabel('pending'), 'Programada');
+  assert.equal(formatSubscriptionStatusLabel('suspended'), 'Suspendida');
+  assert.equal(formatSubscriptionStatusLabel('cancelled'), 'Cancelada');
+});
+
+test('Generalización catálogo (domain): DEFAULT_PRODUCT_UNIT, unidades sugeridas, personalizadas y comparación case-insensitive', () => {
+  assert.equal(DEFAULT_PRODUCT_UNIT, 'UND');
+  assert.equal(PRODUCT_UNIT_MAX_LENGTH, 24);
+  assert.equal(SUGGESTED_PRODUCT_UNIT_GROUPS.length, 4);
+  assert.deepEqual(
+    SUGGESTED_PRODUCT_UNIT_GROUPS.map((g) => g.label),
+    ['Conteo', 'Peso', 'Volumen', 'Longitud']
+  );
+
+  // Todas las unidades sugeridas especificadas existen
+  const codes = SUGGESTED_PRODUCT_UNITS.map((u) => u.code);
+  for (const expected of ['UND', 'PZA', 'CAJA', 'PAQ', 'PAR', 'KIT', 'DOC', 'KG', 'G', 'LT', 'ML', 'MT']) {
+    assert.ok(codes.includes(expected), `Falta unidad sugerida ${expected}`);
+  }
+
+  // Normalización y comparación insensible a mayúsculas/espacios
+  assert.equal(normalizeProductUnit('  paq   grande  '), 'paq grande');
+  assert.equal(areProductUnitsEqual('und', 'UND'), true);
+  assert.equal(areProductUnitsEqual(' Kg ', 'KG'), true);
+  assert.equal(areProductUnitsEqual('rollo', 'ROLLO'), true);
+  assert.equal(areProductUnitsEqual('KG', 'UND'), false);
+  assert.equal(findSuggestedProductUnit('und')?.code, 'UND');
+  assert.equal(findSuggestedProductUnit('kg')?.suggestedDecimals, 3);
+  assert.equal(findSuggestedProductUnit('rollo'), null);
+
+  // Validación: default UND, personalizadas válidas, y rechazo de longitud > 24 o vacía sin fallback
+  assert.deepEqual(validateProductUnit('', { fallbackToDefault: true }), { ok: true, unit: 'UND' });
+  assert.equal(validateProductUnit('', { fallbackToDefault: false }).ok, false);
+  assert.deepEqual(validateProductUnit('  rollo  ', { fallbackToDefault: false }), {
+    ok: true,
+    unit: 'rollo',
+  });
+  assert.deepEqual(validateProductUnit('und', { fallbackToDefault: false }), {
+    ok: true,
+    unit: 'und',
+  });
+  assert.equal(validateProductUnit('a'.repeat(24)).ok, true);
+  assert.equal(validateProductUnit('a'.repeat(25)).ok, false);
+});
+
+test('Generalización catálogo (domain): precisión 0-4, validación de stock, steppers exactos y homogeneidad de unidades', () => {
+  // Validación de quantity_decimals (0..4)
+  for (const d of [0, 1, 2, 3, 4]) {
+    assert.deepEqual(validateQuantityDecimals(d), { ok: true, decimals: d });
+  }
+  assert.equal(validateQuantityDecimals(-1).ok, false);
+  assert.equal(validateQuantityDecimals(5).ok, false);
+  assert.equal(validateQuantityDecimals(1.5).ok, false);
+
+  // Conteo de decimales y validación de precisión
+  assert.equal(countQuantityDecimals('10'), 0);
+  assert.equal(countQuantityDecimals('1.50'), 1);
+  assert.equal(countQuantityDecimals('0.375'), 3);
+  assert.equal(countQuantityDecimals('0.0001'), 4);
+  assert.equal(validateQuantityPrecision('2', 0).ok, true);
+  assert.equal(validateQuantityPrecision('2.5', 0).ok, false);
+  assert.equal(validateQuantityPrecision('1.25', 2).ok, true);
+  assert.equal(validateQuantityPrecision('1.255', 2).ok, false);
+  assert.equal(validateQuantityPrecision('0', 0, { allowZero: true }).ok, true);
+  assert.equal(validateQuantityPrecision('0', 0, { allowZero: false }).ok, false);
+
+  // Compatibilidad de stock existente al reducir decimales
+  assert.equal(canStockFitDecimals(10, 0), true);
+  assert.equal(canStockFitDecimals(1.5, 0), false);
+  assert.equal(canStockFitDecimals(1.5, 1), true);
+  assert.equal(canStockFitDecimals(1.25, 1), false);
+  assert.equal(canStockFitDecimals(1.25, 2), true);
+
+  // Steppers exactos por precisión (sin error de punto flotante)
+  assert.equal(getQuantityStep(0), 1);
+  assert.equal(getQuantityStep(1), 0.1);
+  assert.equal(getQuantityStep(2), 0.01);
+  assert.equal(getQuantityStep(3), 0.001);
+  assert.equal(getQuantityStep(4), 0.0001);
+  assert.equal(getQuantityInputStep(0), '1');
+  assert.equal(getQuantityInputStep(1), '0.1');
+  assert.equal(getQuantityInputStep(2), '0.01');
+  assert.equal(getQuantityInputStep(3), '0.001');
+  assert.equal(getQuantityInputStep(4), '0.0001');
+
+  assert.equal(stepQuantityByPrecision('1', 1, 0), '2');
+  assert.equal(stepQuantityByPrecision('0.1', 1, 1), '0.2');
+  assert.equal(stepQuantityByPrecision('0.2', 1, 1), '0.3');
+  assert.equal(stepQuantityByPrecision('1', -1, 2), '0.99');
+  assert.equal(stepQuantityByPrecision('0.001', 1, 3), '0.002');
+  assert.equal(stepQuantityByPrecision('0.0001', 1, 4), '0.0002');
+  assert.equal(stepQuantityByPrecision('0.1', -1, 1), '0');
+
+  // Homogeneidad de unidades (insensible a mayúsculas)
+  assert.equal(hasHomogeneousUnits(['UND', 'und', ' Und ']), true);
+  assert.equal(hasHomogeneousUnits(['KG']), true);
+  assert.equal(hasHomogeneousUnits(['UND', 'KG']), false);
+  assert.equal(hasHomogeneousUnits(['rollo', 'CAJA']), false);
+  assert.equal(hasHomogeneousUnits([]), true);
+
+  // Formato regional limpio
+  assert.equal(formatProductQuantityValue(5, 0), '5');
+  assert.match(formatProductQuantityValue(1.375, 3), /1[.,]375/);
 });

@@ -72,6 +72,8 @@ function parseCountedSummary(formData: FormData) {
     ['cash_bs', 'Efectivo contado Bs'],
     ['pago_movil_bs', 'Pago móvil contado Bs'],
     ['transfer_bs', 'Transferencias contadas Bs'],
+    ['card_usd', 'Tarjeta USD'],
+    ['card_bs', 'Tarjeta Bs'],
     ['usdt', 'USDT contado'],
   ] as const;
 
@@ -80,6 +82,8 @@ function parseCountedSummary(formData: FormData) {
     cash_bs: 0,
     pago_movil_bs: 0,
     transfer_bs: 0,
+    card_usd: 0,
+    card_bs: 0,
     usdt: 0,
   };
 

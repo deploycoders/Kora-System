@@ -3,9 +3,15 @@
 import { startTransition, useActionState, useEffect, useState, type FormEvent } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { registerDeliveryNoteRefundAction, type SalesActionState } from '@/app/actions/sales';
-import { SQL_PAYMENT_METHOD_CURRENCY, type SqlPaymentMethod } from '@kora/db';
-import { Button, Dialog, FormField, Input, Select, notify } from '@/components/ui';
-import { PAYMENT_METHOD_OPTIONS } from '../_lib/sales-helpers';
+import {
+  SQL_PAYMENT_METHOD_ALLOWED_CURRENCIES,
+  SQL_PAYMENT_METHOD_CURRENCY,
+  type SqlPaymentCurrency,
+  type SqlPaymentMethod,
+} from '@kora/db';
+import { convertToUsd, roundMoney } from '@kora/domain';
+import { Button, Dialog, FormField, Input, Select, cn, notify } from '@/components/ui';
+import { PAYMENT_METHOD_OPTIONS, formatUsd } from '../_lib/sales-helpers';
 
 export default function RegisterRefundDialog({
   deliveryNoteId,
@@ -18,6 +24,7 @@ export default function RegisterRefundDialog({
 }) {
   const [open, setOpen] = useState(false);
   const [method, setMethod] = useState<SqlPaymentMethod>('cash_usd');
+  const [currency, setCurrency] = useState<SqlPaymentCurrency>('USD');
   const [amount, setAmount] = useState('');
   const [exchangeRate, setExchangeRate] = useState('1');
   const [reason, setReason] = useState('');
@@ -40,12 +47,28 @@ export default function RegisterRefundDialog({
     }
   }, [submitSeq, state?.success, state?.error, correlativeNumber]);
 
-  const currency = SQL_PAYMENT_METHOD_CURRENCY[method];
+  const allowedCurrencies = SQL_PAYMENT_METHOD_ALLOWED_CURRENCIES[method];
+  const supportsMultiCurrency = allowedCurrencies.length > 1;
   const isBs = currency === 'BS';
+
+  const parsedAmount = Number(amount);
+  const parsedRate = Number(exchangeRate);
+  const usdEquivalent =
+    Number.isFinite(parsedAmount) && parsedAmount > 0 && Number.isFinite(parsedRate) && parsedRate > 0
+      ? isBs
+        ? convertToUsd(parsedAmount, parsedRate)
+        : roundMoney(parsedAmount)
+      : null;
 
   const handleMethodChange = (nextMethod: SqlPaymentMethod) => {
     setMethod(nextMethod);
     const nextCurrency = SQL_PAYMENT_METHOD_CURRENCY[nextMethod];
+    setCurrency(nextCurrency);
+    setExchangeRate(nextCurrency === 'BS' ? (defaultBcvRate ? String(defaultBcvRate) : '') : '1');
+  };
+
+  const handleCurrencyChange = (nextCurrency: SqlPaymentCurrency) => {
+    setCurrency(nextCurrency);
     setExchangeRate(nextCurrency === 'BS' ? (defaultBcvRate ? String(defaultBcvRate) : '') : '1');
   };
 
@@ -78,7 +101,7 @@ export default function RegisterRefundDialog({
           if (!isPending) setOpen(next);
         }}
         title={`Registrar reembolso · Nota #${correlativeNumber}`}
-        description="Registra una devolución real de dinero vinculada a esta nota y a la sesión de caja activa."
+        description="Registra manualmente una devolución realizada, vinculada a esta nota y a la sesión de caja activa."
         maxWidthClassName="max-w-md"
       >
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -100,11 +123,48 @@ export default function RegisterRefundDialog({
             >
               {PAYMENT_METHOD_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
-                  {opt.label} ({opt.currency})
+                  {opt.allowedCurrencies.length > 1
+                    ? `${opt.label} (${opt.allowedCurrencies.join(' / ')})`
+                    : `${opt.label} (${opt.currency})`}
                 </option>
               ))}
             </Select>
           </FormField>
+
+          {supportsMultiCurrency && (
+            <FormField
+              label="Moneda de devolución"
+              required
+              hint="Indica en qué moneda se efectuó la devolución o reverso con tarjeta."
+            >
+              <div
+                role="group"
+                aria-label="Moneda de devolución con tarjeta"
+                className="grid grid-cols-2 gap-1.5 rounded-lg border border-(--border-subtle) bg-(--bg-surface-subtle) p-1"
+              >
+                {allowedCurrencies.map((curr) => {
+                  const active = currency === curr;
+                  return (
+                    <button
+                      key={curr}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={isPending}
+                      onClick={() => handleCurrencyChange(curr)}
+                      className={cn(
+                        'rounded-md py-1.5 font-mono text-xs font-semibold transition-colors',
+                        active
+                          ? 'bg-(--bg-primary) text-(--fg-on-primary) shadow-xs'
+                          : 'text-(--fg-secondary) hover:text-(--fg-primary)'
+                      )}
+                    >
+                      {curr === 'BS' ? 'Bolívares (BS)' : 'Dólares (USD)'}
+                    </button>
+                  );
+                })}
+              </div>
+            </FormField>
+          )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <FormField label={`Monto (${currency})`} htmlFor="refund_amount" required>
@@ -144,6 +204,15 @@ export default function RegisterRefundDialog({
             </FormField>
           </div>
 
+          {usdEquivalent !== null && (
+            <div className="flex items-center justify-between rounded-lg border border-(--border-subtle) bg-(--bg-surface-subtle)/60 px-3 py-2 text-xs">
+              <span className="text-(--fg-secondary)">Equivalente a devolver</span>
+              <span className="font-mono font-semibold tabular-nums text-(--fg-primary)">
+                {formatUsd(usdEquivalent)} USD
+              </span>
+            </div>
+          )}
+
           <FormField
             label="Motivo del reembolso"
             htmlFor="refund_reason"
@@ -175,7 +244,7 @@ export default function RegisterRefundDialog({
               variant="primary"
               size="md"
               loading={isPending}
-              disabled={reason.trim().length < 3 || !amount}
+              disabled={reason.trim().length < 3 || !amount || !exchangeRate}
             >
               {isPending ? 'Registrando...' : 'Confirmar reembolso'}
             </Button>

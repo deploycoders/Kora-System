@@ -72,7 +72,7 @@ export default function DashboardInsightsCard({
       ) : (
         <div className="p-5 space-y-4">
           <div className="space-y-3">
-            {positiveMethods.slice(0, 5).map((row) => {
+            {positiveMethods.slice(0, 7).map((row) => {
               const amountUsd = Math.max(0, Number(row.net_usd ?? row.collected_usd ?? 0));
               const sharePct =
                 totalMethodUsd > 0 ? Math.round((amountUsd / totalMethodUsd) * 100) : 0;

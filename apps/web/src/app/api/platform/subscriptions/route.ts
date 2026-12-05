@@ -5,6 +5,7 @@ import {
   replacePlatformSubscription,
   setPlatformSubscriptionStatus,
 } from '@kora/db';
+import { parseSubscriptionReplacementMode } from '@kora/domain';
 import { createClient } from '@/lib/supabase/server';
 import { requirePlatformAdmin } from '@/lib/permissions/authorize';
 import { BackendError, backendErrorResponse } from '@/lib/errors/backend-error';
@@ -12,6 +13,7 @@ import { parseJsonBody } from '@/lib/http/parse-json';
 
 const subscriptionWriteSchema = z.object({
   mode: z.enum(['assign', 'replace']),
+  applyMode: z.string().trim().optional(),
   tenantId: z.string().uuid(),
   billingOptionId: z.string().uuid(),
   startsAt: z.string().trim().optional(),
@@ -53,10 +55,26 @@ export async function POST(request: Request) {
     const parsed = subscriptionWriteSchema.safeParse(body);
     if (!parsed.success) throw new BackendError('VALIDATION_ERROR');
 
-    const { data, error } =
-      parsed.data.mode === 'assign'
-        ? await assignPlatformSubscription(supabase, parsed.data)
-        : await replacePlatformSubscription(supabase, parsed.data);
+    let data: string | null = null;
+    let error: unknown = null;
+
+    if (parsed.data.mode === 'assign') {
+      ({ data, error } = await assignPlatformSubscription(supabase, parsed.data));
+    } else {
+      const replacementModeResult =
+        parsed.data.applyMode !== undefined
+          ? parseSubscriptionReplacementMode(parsed.data.applyMode)
+          : ({ ok: true, value: 'scheduled' } as const);
+      if (!replacementModeResult.ok) {
+        throw new BackendError('VALIDATION_ERROR', replacementModeResult.error);
+      }
+      ({ data, error } = await replacePlatformSubscription(supabase, {
+        tenantId: parsed.data.tenantId,
+        billingOptionId: parsed.data.billingOptionId,
+        notes: parsed.data.notes ?? null,
+        mode: replacementModeResult.value,
+      }));
+    }
 
     if (error) throw new BackendError('SUPABASE_ERROR', undefined, { cause: error });
 

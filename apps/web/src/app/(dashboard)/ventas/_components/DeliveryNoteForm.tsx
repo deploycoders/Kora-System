@@ -30,9 +30,10 @@ import {
   type CustomerRow,
   type ProductCategoryRow,
   type ProductRow,
+  type SqlPaymentCurrency,
   type SqlPaymentMethod,
 } from '@kora/db';
-import { reconcileCanonicalPayments, roundMoney } from '@kora/domain';
+import { convertToUsd, reconcileCanonicalPayments, roundMoney } from '@kora/domain';
 import {
   Badge,
   Button,
@@ -54,7 +55,9 @@ import {
   formatPaymentMethodLabel,
   formatProductQuantity,
   formatUsd,
-  stepProductQuantity,
+  getProductQuantityInputStep,
+  stepProductQuantityByPrecision,
+  validatePosItemQuantity,
 } from '../_lib/sales-helpers';
 import type { CustomerLookupCandidate } from '../_lib/customer-lookup';
 import PosCustomerPicker from './PosCustomerPicker';
@@ -69,6 +72,7 @@ type CartItemDraft = {
 type PaymentDraft = {
   id: number;
   method: SqlPaymentMethod;
+  currency: SqlPaymentCurrency;
   amount: string;
   exchangeRate: string;
   reference: string;
@@ -77,12 +81,14 @@ type PaymentDraft = {
 function createPaymentDraft(
   id: number,
   method: SqlPaymentMethod,
-  defaultBcvRate?: number
+  defaultBcvRate?: number,
+  currencyOverride?: SqlPaymentCurrency
 ): PaymentDraft {
-  const currency = SQL_PAYMENT_METHOD_CURRENCY[method];
+  const currency = currencyOverride ?? SQL_PAYMENT_METHOD_CURRENCY[method];
   return {
     id,
     method,
+    currency,
     amount: '',
     exchangeRate: currency === 'BS' ? (defaultBcvRate ? String(defaultBcvRate) : '') : '1',
     reference: '',
@@ -260,7 +266,7 @@ export default function DeliveryNoteForm({
     setCartItems((prev) => {
       const existing = prev.find((row) => row.productId === product.id);
       if (existing) {
-        const nextQty = stepProductQuantity(existing.qty, 1, product.quantity_decimals);
+        const nextQty = stepProductQuantityByPrecision(existing.qty, 1, product.quantity_decimals);
         return prev.map((row) =>
           row.productId === product.id ? { ...row, qty: nextQty } : row
         );
@@ -278,19 +284,23 @@ export default function DeliveryNoteForm({
     });
   }, []);
 
-  const stepCartProduct = useCallback((product: ProductRow, delta: number) => {
+  const stepCartProduct = useCallback((product: ProductRow, direction: 1 | -1) => {
     setLocalError(null);
     setCartItems((prev) => {
       const existing = prev.find((row) => row.productId === product.id);
       if (!existing) {
-        if (delta <= 0) return prev;
+        if (direction <= 0) return prev;
         nextIdRef.current += 1;
         return [
           ...prev,
           { id: nextIdRef.current, productId: product.id, qty: '1', unitPriceUsd: '' },
         ];
       }
-      const nextQty = stepProductQuantity(existing.qty, delta, product.quantity_decimals);
+      const nextQty = stepProductQuantityByPrecision(
+        existing.qty,
+        direction,
+        product.quantity_decimals
+      );
       if (Number(nextQty) <= 0) {
         return prev.filter((row) => row.productId !== product.id);
       }
@@ -332,6 +342,9 @@ export default function DeliveryNoteForm({
       totalUnits += validQty;
       const exceedsStock = Boolean(product && validQty > Number(product.stock_qty));
       if (exceedsStock) hasStockWarning = true;
+      const qtyError = product
+        ? validatePosItemQuantity(item.qty, product.quantity_decimals, product.name)
+        : null;
       return {
         item,
         product,
@@ -339,6 +352,7 @@ export default function DeliveryNoteForm({
         unitPrice,
         lineTotal,
         exceedsStock,
+        qtyError,
       };
     });
 
@@ -351,7 +365,7 @@ export default function DeliveryNoteForm({
     const validPayments = [];
     for (const payment of payments) {
       const amount = Number(payment.amount);
-      const currency = SQL_PAYMENT_METHOD_CURRENCY[payment.method];
+      const currency = payment.currency;
       const rate =
         currency === 'BS'
           ? Number(payment.exchangeRate)
@@ -416,6 +430,22 @@ export default function DeliveryNoteForm({
           ? {
               ...row,
               method,
+              currency,
+              exchangeRate:
+                currency === 'BS' ? (defaultBcvRate ? String(defaultBcvRate) : '') : '1',
+            }
+          : row
+      )
+    );
+  };
+
+  const updatePaymentCurrency = (id: number, currency: SqlPaymentCurrency) => {
+    setPayments((prev) =>
+      prev.map((row) =>
+        row.id === id
+          ? {
+              ...row,
+              currency,
               exchangeRate:
                 currency === 'BS' ? (defaultBcvRate ? String(defaultBcvRate) : '') : '1',
             }
@@ -434,7 +464,7 @@ export default function DeliveryNoteForm({
         .filter((row) => row.id !== paymentId)
         .map((row) => {
           const amount = Number(row.amount);
-          const currency = SQL_PAYMENT_METHOD_CURRENCY[row.method];
+          const currency = row.currency;
           const rate = currency === 'BS' ? Number(row.exchangeRate) : 1;
           if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(rate) || rate <= 0) {
             return null;
@@ -462,7 +492,8 @@ export default function DeliveryNoteForm({
       const filled = computeRemainingForPaymentMethod(
         neededUsd > 0 ? neededUsd : preview.totalUsd,
         target.method,
-        target.exchangeRate
+        target.exchangeRate,
+        target.currency
       );
       if (!filled) {
         notify.warning('Indica primero una tasa BCV válida para calcular el monto en Bs.');
@@ -478,13 +509,15 @@ export default function DeliveryNoteForm({
       setLocalError('Agrega al menos un producto del catálogo para emitir la nota.');
       return;
     }
-    const invalidQty = cartItems.some((item) => {
-      const n = Number(item.qty);
-      return !Number.isFinite(n) || n <= 0;
-    });
-    if (invalidQty) {
-      setLocalError('Todas las líneas del carrito deben tener una cantidad mayor a cero.');
-      return;
+    for (const item of cartItems) {
+      const product = productsById.get(item.productId);
+      const qtyError = product
+        ? validatePosItemQuantity(item.qty, product.quantity_decimals, product.name)
+        : validatePosItemQuantity(item.qty, 0);
+      if (qtyError) {
+        setLocalError(qtyError);
+        return;
+      }
     }
     if (preview.validPayments.length === 0) {
       setLocalError('Registra al menos un monto de pago válido para revisar y emitir.');
@@ -512,9 +545,8 @@ export default function DeliveryNoteForm({
     }
 
     for (const payment of payments) {
-      const currency = SQL_PAYMENT_METHOD_CURRENCY[payment.method];
       formData.append('payment_method', payment.method);
-      formData.append('payment_currency', currency);
+      formData.append('payment_currency', payment.currency);
       formData.append('payment_amount', payment.amount);
       formData.append('payment_exchange_rate', payment.exchangeRate);
       formData.append('payment_reference', payment.reference);
@@ -581,7 +613,7 @@ export default function DeliveryNoteForm({
           </div>
         ) : (
           <ul className="max-h-64 divide-y divide-(--border-subtle) overflow-y-auto rounded-lg border border-(--border-subtle) bg-(--bg-surface)">
-            {preview.lines.map(({ item, product, unitPrice, lineTotal, exceedsStock }) => {
+            {preview.lines.map(({ item, product, unitPrice, lineTotal, exceedsStock, qtyError }) => {
               if (!product) return null;
               const isEditingPrice = editingPriceId === item.id;
               return (
@@ -648,18 +680,23 @@ export default function DeliveryNoteForm({
                       <input
                         type="number"
                         inputMode="decimal"
-                        step={product.quantity_decimals > 0 ? 'any' : '1'}
+                        step={getProductQuantityInputStep(product.quantity_decimals)}
                         min="0"
                         aria-label={`Cantidad de ${product.name}`}
+                        aria-invalid={Boolean(qtyError) || undefined}
                         value={item.qty}
-                        onChange={(event) =>
+                        onChange={(event) => {
+                          setLocalError(null);
                           setCartItems((prev) =>
                             prev.map((row) =>
                               row.id === item.id ? { ...row, qty: event.target.value } : row
                             )
-                          )
-                        }
-                        className="h-8 w-14 border-x border-(--border-subtle) bg-(--bg-surface) px-1 text-center font-mono text-xs font-semibold tabular-nums text-(--fg-primary) focus:outline-none"
+                          );
+                        }}
+                        className={cn(
+                          'h-8 w-16 border-x bg-(--bg-surface) px-1 text-center font-mono text-xs font-semibold tabular-nums text-(--fg-primary) focus:outline-none',
+                          qtyError ? 'border-(--danger-border) text-(--danger-fg)' : 'border-(--border-subtle)'
+                        )}
                       />
                       <button
                         type="button"
@@ -675,7 +712,7 @@ export default function DeliveryNoteForm({
                     <div className="flex items-center gap-2">
                       {exceedsStock && (
                         <Badge variant="warning">
-                          Stock: {formatProductQuantity(Number(product.stock_qty), product.quantity_decimals)}
+                          Stock: {formatProductQuantity(Number(product.stock_qty), product.quantity_decimals)} {product.unit}
                         </Badge>
                       )}
                       <button
@@ -689,6 +726,9 @@ export default function DeliveryNoteForm({
                       </button>
                     </div>
                   </div>
+                  {qtyError && (
+                    <p className="text-[11px] text-(--danger-fg)">{qtyError}</p>
+                  )}
                 </li>
               );
             })}
@@ -777,8 +817,19 @@ export default function DeliveryNoteForm({
             const methodMeta =
               PAYMENT_METHOD_OPTIONS.find((opt) => opt.value === payment.method) ??
               PAYMENT_METHOD_OPTIONS[0];
-            const currency = SQL_PAYMENT_METHOD_CURRENCY[payment.method];
+            const currency = payment.currency;
             const isBs = currency === 'BS';
+            const supportsMultiCurrency = methodMeta.allowedCurrencies.length > 1;
+            const parsedAmount = Number(payment.amount);
+            const parsedRate = Number(payment.exchangeRate);
+            const rowUsdEquivalent =
+              isBs &&
+              Number.isFinite(parsedAmount) &&
+              parsedAmount > 0 &&
+              Number.isFinite(parsedRate) &&
+              parsedRate > 0
+                ? convertToUsd(parsedAmount, parsedRate)
+                : null;
 
             return (
               <div
@@ -802,7 +853,36 @@ export default function DeliveryNoteForm({
                         </option>
                       ))}
                     </Select>
-                    <Badge variant="neutral">{currency}</Badge>
+                    {supportsMultiCurrency ? (
+                      <div
+                        role="group"
+                        aria-label={`Moneda del pago ${idx + 1}`}
+                        className="inline-flex shrink-0 items-center rounded-lg border border-(--border-strong) bg-(--bg-surface) p-0.5"
+                      >
+                        {methodMeta.allowedCurrencies.map((curr) => {
+                          const active = currency === curr;
+                          return (
+                            <button
+                              key={curr}
+                              type="button"
+                              aria-pressed={active}
+                              disabled={isPending}
+                              onClick={() => updatePaymentCurrency(payment.id, curr)}
+                              className={cn(
+                                'rounded-md px-2 py-1 font-mono text-[11px] font-semibold transition-colors',
+                                active
+                                  ? 'bg-(--bg-primary) text-(--fg-on-primary)'
+                                  : 'text-(--fg-secondary) hover:text-(--fg-primary)'
+                              )}
+                            >
+                              {curr === 'BS' ? 'Bs.' : curr}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <Badge variant="neutral">{currency}</Badge>
+                    )}
                   </div>
 
                   {payments.length > 1 && (
@@ -882,11 +962,24 @@ export default function DeliveryNoteForm({
                   )}
                 </div>
 
+                {rowUsdEquivalent !== null && (
+                  <div className="flex items-center justify-between text-[11px] text-(--fg-muted) font-mono tabular-nums">
+                    <span>Equivalente en USD</span>
+                    <span className="font-medium text-(--fg-secondary)">
+                      ≈ {formatUsd(rowUsdEquivalent)}
+                    </span>
+                  </div>
+                )}
+
                 {methodMeta.supportsReference && (
                   <div>
                     <input
                       type="text"
-                      placeholder="Referencia bancaria / comprobante (opcional)"
+                      placeholder={
+                        payment.method === 'card'
+                          ? 'Referencia / nro. de aprobación (opcional)'
+                          : 'Referencia bancaria / comprobante (opcional)'
+                      }
                       value={payment.reference}
                       onChange={(event) =>
                         setPayments((prev) =>
@@ -1386,7 +1479,10 @@ export default function DeliveryNoteForm({
                 product ? (
                   <li key={item.id} className="flex items-center justify-between gap-2 px-3 py-2">
                     <span className="truncate text-(--fg-primary)">
-                      <strong className="font-mono">{validQty}×</strong> {product.name}
+                      <strong className="font-mono">
+                        {formatProductQuantity(validQty, product.quantity_decimals)} {product.unit}
+                      </strong>{' '}
+                      · {product.name}
                     </span>
                     <span className="shrink-0 font-mono font-medium tabular-nums text-(--fg-primary)">
                       {formatUsd(lineTotal)}
@@ -1405,16 +1501,20 @@ export default function DeliveryNoteForm({
               {preview.validPayments.map((payment, idx) => (
                 <li key={idx} className="flex items-center justify-between gap-2 px-3 py-2">
                   <span className="text-(--fg-primary)">
-                    {formatPaymentMethodLabel(payment.method)}
+                    {formatPaymentMethodLabel(payment.method, payment.currency)}
                     {payment.referenceCode ? (
                       <span className="ml-1.5 font-mono text-[11px] text-(--fg-muted)">
                         ({payment.referenceCode})
                       </span>
                     ) : null}
                   </span>
-                  <span className="font-mono font-medium tabular-nums text-(--fg-primary)">
+                  <span className="text-right font-mono font-medium tabular-nums text-(--fg-primary)">
                     {payment.amountOriginal.toFixed(2)} {payment.currency}
-                    {payment.currency === 'BS' ? ` @ ${payment.exchangeRateUsed}` : ''}
+                    {payment.currency === 'BS' && payment.exchangeRateUsed > 0
+                      ? ` @ ${payment.exchangeRateUsed} (≈ ${formatUsd(
+                          convertToUsd(payment.amountOriginal, payment.exchangeRateUsed)
+                        )})`
+                      : ''}
                   </span>
                 </li>
               ))}

@@ -298,6 +298,27 @@ export function mapSupabaseError(
           cause: error,
         });
       }
+      if (/la suscripci[oó]n est[aá] suspendida/i.test(msg)) {
+        return new BackendError(
+          'CONFLICT',
+          'La suscripción está suspendida. Debes resolver la suspensión antes de renovarla o cambiarla.',
+          { cause: error }
+        );
+      }
+      if (/el negocio no tiene una suscripci[oó]n actual/i.test(msg)) {
+        return new BackendError(
+          'CONFLICT',
+          'El negocio no tiene una suscripción actual para sustituir.',
+          { cause: error }
+        );
+      }
+      if (/modalidad de cambio de suscripci[oó]n|usa immediate o scheduled/i.test(msg)) {
+        return new BackendError(
+          'VALIDATION_ERROR',
+          'La modalidad de cambio de suscripción no es válida. Selecciona programar cambio o aplicar ahora.',
+          { cause: error }
+        );
+      }
       if (/suscripci[oó]n.*vigente|no tiene una suscripci[oó]n vigente/i.test(msg)) {
         return new BackendError('SUBSCRIPTION_INACTIVE', PUBLIC_MESSAGES.SUBSCRIPTION_INACTIVE, {
           cause: error,
@@ -368,6 +389,13 @@ export function mapSupabaseError(
         );
       }
       if (/la tasa bcv.*mayor|efectivo inicial no puede ser negativo|importes contados deben ser n[uú]meros|el conteo debe incluir exactamente/i.test(msg)) {
+        return new BackendError('VALIDATION_ERROR', msg, { cause: error });
+      }
+      if (
+        /m[eé]todo de (pago|devoluci[oó]n) no permitido|la moneda .* no corresponde|pagos electr[oó]nicos superan el total|el [uú]ltimo pago en efectivo no es suficiente|pago insuficiente|la devoluci[oó]n supera el importe pendiente|solo se pueden devolver ventas anuladas/i.test(
+          msg
+        )
+      ) {
         return new BackendError('VALIDATION_ERROR', msg, { cause: error });
       }
       if (/categor[ií]a.*productos asociados/i.test(msg)) {

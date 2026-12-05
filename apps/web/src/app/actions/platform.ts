@@ -21,6 +21,7 @@ import {
 import {
   mergeCanonicalPlanFeatures,
   parsePlanFeaturesFromFormEntries,
+  parseSubscriptionReplacementMode,
   validateCreateBillingOptionInput,
   validateCreatePlanMetadata,
   validateUpdateBillingOptionInput,
@@ -384,6 +385,11 @@ export async function replaceSubscriptionAction(
   const ctx = await resolvePlatformAdminContext();
   if ('error' in ctx) return { error: ctx.error };
 
+  const modeResult = parseSubscriptionReplacementMode(formData.get('mode'));
+  if (!modeResult.ok) {
+    return { error: modeResult.error };
+  }
+
   const parsed = assignOrReplaceSubscriptionSchema.safeParse({
     tenantId: formData.get('tenant_id'),
     billingOptionId: formData.get('billing_option_id'),
@@ -391,7 +397,15 @@ export async function replaceSubscriptionAction(
   });
   if (!parsed.success) return { error: 'Los datos para sustituir la suscripción no son válidos' };
 
-  return completePlatformRpc(replacePlatformSubscription(ctx.supabase, parsed.data), 'replace-subscription');
+  return completePlatformRpc(
+    replacePlatformSubscription(ctx.supabase, {
+      tenantId: parsed.data.tenantId,
+      billingOptionId: parsed.data.billingOptionId,
+      notes: parsed.data.notes ?? null,
+      mode: modeResult.value,
+    }),
+    'replace-subscription'
+  );
 }
 
 export async function setSubscriptionStatusAction(

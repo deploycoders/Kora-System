@@ -34,6 +34,7 @@ import {
 } from '@/components/ui';
 import {
   formatDocumentIdForStorage,
+  normalizeDocumentIdKey,
   searchPosCustomers,
   type CustomerLookupCandidate,
 } from '../_lib/customer-lookup';
@@ -109,6 +110,16 @@ export default function PosCustomerPicker({
     () => searchPosCustomers(customers, debouncedQuery),
     [customers, debouncedQuery]
   );
+
+  const existingByDoc = useMemo(() => {
+    const key = normalizeDocumentIdKey(docInput);
+    if (key.length < 4) return null;
+    return (
+      customers.find(
+        (c) => c.is_active && normalizeDocumentIdKey(c.document_id) === key
+      ) ?? null
+    );
+  }, [customers, docInput]);
 
   const openQuickRegisterFromQuery = () => {
     const trimmed = query.trim();
@@ -310,6 +321,27 @@ export default function PosCustomerPicker({
               className="h-8.5 font-mono text-xs"
             />
           </FormField>
+
+          {existingByDoc && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--warning-border) bg-(--warning-bg) px-2.5 py-2 text-[11px] text-(--warning-fg)">
+              <span className="min-w-0 truncate">
+                Ya existe:{' '}
+                <strong className="font-semibold text-(--fg-primary)">
+                  {existingByDoc.name}
+                </strong>
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => handleSelect(existingByDoc)}
+                className="h-7 shrink-0 px-2 text-[11px]"
+              >
+                <Check className="size-3" />
+                Usar existente
+              </Button>
+            </div>
+          )}
 
           <FormField
             label="Nombre y apellido o razón social"

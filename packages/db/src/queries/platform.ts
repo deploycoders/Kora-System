@@ -63,10 +63,13 @@ export type AssignSubscriptionInput = {
   notes?: string | null;
 };
 
+export type SubscriptionReplacementMode = 'scheduled' | 'immediate';
+
 export type ReplaceSubscriptionInput = {
   tenantId: string;
   billingOptionId: string;
   notes?: string | null;
+  mode?: SubscriptionReplacementMode;
 };
 
 export type SetSubscriptionStatusInput = {
@@ -366,12 +369,17 @@ export function replacePlatformSubscription(
   client: AppSupabaseClient,
   input: ReplaceSubscriptionInput
 ) {
+  const mode = input.mode ?? 'scheduled';
+  if (mode !== 'scheduled' && mode !== 'immediate') {
+    throw new Error('Modalidad de cambio de suscripción inválida');
+  }
+
   const args: Database['public']['Functions']['platform_replace_subscription']['Args'] = {
     p_tenant_id: input.tenantId,
     p_billing_option_id: input.billingOptionId,
+    p_notes: input.notes ?? null,
+    p_mode: mode,
   };
-
-  if (input.notes) args.p_notes = input.notes;
 
   return client.rpc('platform_replace_subscription', args);
 }

@@ -352,7 +352,7 @@ export default async function DeliveryNoteDetailPage({
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-(--fg-primary)">
-                          {formatPaymentMethodLabel(payment.method)}
+                          {formatPaymentMethodLabel(payment.method, payment.currency)}
                         </span>
                         <Badge variant="neutral">{payment.currency}</Badge>
                         {payment.is_voided && <Badge variant="danger">Anulado</Badge>}
@@ -402,8 +402,11 @@ export default async function DeliveryNoteDetailPage({
                     className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-xs"
                   >
                     <div className="min-w-0 space-y-0.5">
-                      <div className="font-semibold text-(--fg-primary)">
-                        {formatPaymentMethodLabel(refund.method)}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-(--fg-primary)">
+                          {formatPaymentMethodLabel(refund.method, refund.currency)}
+                        </span>
+                        <Badge variant="neutral">{refund.currency}</Badge>
                       </div>
                       <div className="text-[11px] text-(--fg-secondary)">{refund.reason}</div>
                       <div className="text-[11px] text-(--fg-muted) tabular-nums">

@@ -653,7 +653,12 @@ export function SubscriptionAssignForm({
           <input className={fieldClass} name="starts_at" type="datetime-local" />
         </label>
       )}
-      {replace && <input type="hidden" name="notes" value="" />}
+      {replace && (
+        <>
+          <input type="hidden" name="notes" value="" />
+          <input type="hidden" name="mode" value="scheduled" />
+        </>
+      )}
       <button className={primaryButtonClass} type="submit" disabled={isPending}>
         {isPending ? 'Guardando…' : replace ? 'Sustituir plan' : 'Asignar plan'}
       </button>

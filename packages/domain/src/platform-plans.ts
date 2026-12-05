@@ -762,3 +762,214 @@ export function getRegisteredPeriodsForPlan(
   }
   return registered;
 }
+
+/* -------------------------------------------------------------------------- */
+/* 4. Modalidades de cambio de suscripción (`scheduled` vs `immediate`)       */
+/* -------------------------------------------------------------------------- */
+
+export const SUBSCRIPTION_REPLACEMENT_MODES = ['scheduled', 'immediate'] as const;
+export type SubscriptionReplacementMode = (typeof SUBSCRIPTION_REPLACEMENT_MODES)[number];
+
+const subscriptionReplacementModeSchema = z.enum(SUBSCRIPTION_REPLACEMENT_MODES);
+
+export function parseSubscriptionReplacementMode(
+  raw: unknown
+): { ok: true; value: SubscriptionReplacementMode } | { ok: false; error: string } {
+  const text = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  const parsed = subscriptionReplacementModeSchema.safeParse(text);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error:
+        'La modalidad de cambio de suscripción no es válida. Selecciona programar cambio o aplicar ahora.',
+    };
+  }
+  return { ok: true, value: parsed.data };
+}
+
+export function formatSubscriptionStatusLabel(status: string): string {
+  switch (status.trim().toLowerCase()) {
+    case 'active':
+      return 'Activa';
+    case 'pending':
+      return 'Programada';
+    case 'suspended':
+      return 'Suspendida';
+    case 'cancelled':
+      return 'Cancelada';
+    case 'expired':
+      return 'Vencida';
+    default:
+      return status;
+  }
+}
+
+export type TenantSubscriptionLike = {
+  id: string;
+  status: string;
+  is_current: boolean;
+  starts_at: string;
+  expires_at: string | null;
+  created_at?: string;
+};
+
+export interface TenantSubscriptionOverview<T extends TenantSubscriptionLike> {
+  /** Fila marcada con `is_current = true` (puede ser activa, suspendida o un cambio futuro `pending`). */
+  current: T | null;
+  /** Suscripción que actualmente rige los beneficios del negocio (coherente con `_get_tenant_effective_entitlements`). */
+  effective: T | null;
+  /** Cambio programado pendiente futuro (`status = 'pending' && starts_at > now`), si existe. */
+  pendingChange: T | null;
+  /** Historial restante (excluyendo la vigente y la programación pendiente activa). */
+  history: T[];
+}
+
+export function resolveTenantSubscriptionOverview<T extends TenantSubscriptionLike>(
+  subscriptions: readonly T[],
+  now: Date = new Date()
+): TenantSubscriptionOverview<T> {
+  const nowMs = now.getTime();
+  const current = subscriptions.find((sub) => sub.is_current) ?? null;
+
+  if (!current) {
+    return {
+      current: null,
+      effective: null,
+      pendingChange: null,
+      history: [...subscriptions],
+    };
+  }
+
+  const currentStartsMs = new Date(current.starts_at).getTime();
+  const isFuturePending =
+    current.status === 'pending' && Number.isFinite(currentStartsMs) && currentStartsMs > nowMs;
+
+  let effective: T | null = current;
+  let pendingChange: T | null = null;
+
+  if (isFuturePending) {
+    pendingChange = current;
+    const underlyingCandidates = subscriptions
+      .filter((sub) => {
+        if (sub.id === current.id || sub.is_current) return false;
+        if (sub.status !== 'active' && sub.status !== 'pending') return false;
+        const startsMs = new Date(sub.starts_at).getTime();
+        if (!Number.isFinite(startsMs) || startsMs > nowMs) return false;
+        if (sub.expires_at === null) return true;
+        const expiresMs = new Date(sub.expires_at).getTime();
+        return Number.isFinite(expiresMs) && expiresMs > nowMs;
+      })
+      .sort((a, b) => {
+        const startsDiff = new Date(b.starts_at).getTime() - new Date(a.starts_at).getTime();
+        if (startsDiff !== 0) return startsDiff;
+        const aCreated = a.created_at ? new Date(a.created_at).getTime() : 0;
+        const bCreated = b.created_at ? new Date(b.created_at).getTime() : 0;
+        return bCreated - aCreated;
+      });
+
+    effective = underlyingCandidates[0] ?? null;
+  }
+
+  const excludedIds = new Set<string>();
+  if (effective) excludedIds.add(effective.id);
+  if (pendingChange) excludedIds.add(pendingChange.id);
+  if (!effective && !pendingChange) excludedIds.add(current.id);
+
+  const history = subscriptions
+    .filter((sub) => !excludedIds.has(sub.id))
+    .sort((a, b) => new Date(b.starts_at).getTime() - new Date(a.starts_at).getTime());
+
+  return {
+    current,
+    effective,
+    pendingChange,
+    history,
+  };
+}
+
+/**
+ * Suma meses preservando el día del mes o ajustándolo al último día válido del mes destino
+ * (coherente con `make_interval(months => N)` en PostgreSQL para previsualizaciones UI).
+ */
+export function addCalendarMonths(baseDate: Date, months: number): Date {
+  const safeMonths = Math.max(0, Math.trunc(months));
+  const year = baseDate.getUTCFullYear();
+  const month = baseDate.getUTCMonth();
+  const day = baseDate.getUTCDate();
+  const targetMonthIndex = month + safeMonths;
+  const lastDayOfTargetMonth = new Date(
+    Date.UTC(year, targetMonthIndex + 1, 0)
+  ).getUTCDate();
+  const clampedDay = Math.min(day, lastDayOfTargetMonth);
+
+  return new Date(
+    Date.UTC(
+      year,
+      targetMonthIndex,
+      clampedDay,
+      baseDate.getUTCHours(),
+      baseDate.getUTCMinutes(),
+      baseDate.getUTCSeconds(),
+      baseDate.getUTCMilliseconds()
+    )
+  );
+}
+
+export interface SubscriptionChangePreview {
+  mode: SubscriptionReplacementMode;
+  startsAt: Date;
+  expiresAt: Date;
+  isDeferred: boolean;
+  replacesPending: boolean;
+  interruptsActive: boolean;
+}
+
+/**
+ * Calcula una estimación informativa de fechas para la interfaz antes de confirmar.
+ * La fecha definitiva siempre la calcula PostgreSQL en `platform_replace_subscription`.
+ */
+export function estimateSubscriptionChangePreview(params: {
+  effective: Pick<TenantSubscriptionLike, 'status' | 'expires_at'> | null;
+  pendingChange: Pick<TenantSubscriptionLike, 'id' | 'starts_at'> | null;
+  durationMonths: number;
+  mode: SubscriptionReplacementMode;
+  now?: Date;
+}): SubscriptionChangePreview {
+  const now = params.now ?? new Date();
+  const nowMs = now.getTime();
+  const effectiveExpires = params.effective?.expires_at
+    ? new Date(params.effective.expires_at)
+    : null;
+  const hasActiveRemainingPeriod = Boolean(
+    params.effective &&
+      (params.effective.status === 'active' || params.effective.status === 'pending') &&
+      (!effectiveExpires || (Number.isFinite(effectiveExpires.getTime()) && effectiveExpires.getTime() > nowMs))
+  );
+
+  if (params.mode === 'immediate') {
+    const startsAt = new Date(nowMs);
+    return {
+      mode: 'immediate',
+      startsAt,
+      expiresAt: addCalendarMonths(startsAt, params.durationMonths),
+      isDeferred: false,
+      replacesPending: Boolean(params.pendingChange),
+      interruptsActive: hasActiveRemainingPeriod,
+    };
+  }
+
+  // `scheduled`: comienza al vencer el período efectivo actual (nunca acumula sobre una programación pendiente)
+  const startsAt =
+    hasActiveRemainingPeriod && effectiveExpires && effectiveExpires.getTime() > nowMs
+      ? effectiveExpires
+      : new Date(nowMs);
+
+  return {
+    mode: 'scheduled',
+    startsAt,
+    expiresAt: addCalendarMonths(startsAt, params.durationMonths),
+    isDeferred: startsAt.getTime() > nowMs,
+    replacesPending: Boolean(params.pendingChange),
+    interruptsActive: false,
+  };
+}
