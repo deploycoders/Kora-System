@@ -6,15 +6,17 @@ import { Info, Package } from 'lucide-react';
 import type { ProductCategoryRow, ProductRow } from '@kora/db';
 import {
   DEFAULT_PRODUCT_UNIT,
+  CUSTOM_PRODUCT_UNIT_OPTION,
   PRODUCT_UNIT_MAX_LENGTH,
-  SUGGESTED_PRODUCT_UNIT_GROUPS,
-  areProductUnitsEqual,
+  SUGGESTED_PRODUCT_UNITS,
   canStockFitDecimals,
+  getProductUnitSelectorValue,
   getQuantityInputStep,
+  resolveUnitChangeDecimals,
+  selectProductUnitOption,
   validateProductUnit,
   validateQuantityDecimals,
   validateQuantityPrecision,
-  type SuggestedProductUnit,
 } from '@kora/domain';
 import { createProductAction, updateProductAction } from '@/app/actions/inventory';
 import {
@@ -141,13 +143,23 @@ export default function ProductFormModal({
     return errors;
   };
 
-  const handleSelectSuggestedUnit = (suggested: SuggestedProductUnit) => {
-    setUnit(suggested.code);
+  const handleUnitSelection = (selection: string) => {
+    const nextUnit = selectProductUnitOption(selection, unit);
+    setUnit(nextUnit);
     if (fieldErrors.unit) {
       setFieldErrors((prev) => ({ ...prev, unit: undefined }));
     }
-    if (!hasManuallyEditedDecimals) {
-      setQuantityDecimals(String(suggested.suggestedDecimals));
+    const selectedStandardUnit = SUGGESTED_PRODUCT_UNITS.find(
+      (suggested) => suggested.code === selection
+    );
+    if (selectedStandardUnit && !hasManuallyEditedDecimals) {
+      setQuantityDecimals(
+        resolveUnitChangeDecimals(
+          quantityDecimals,
+          selectedStandardUnit.suggestedDecimals,
+          hasManuallyEditedDecimals
+        )
+      );
       if (fieldErrors.quantity_decimals || fieldErrors.min_stock_alert) {
         setFieldErrors((prev) => ({
           ...prev,
@@ -422,20 +434,38 @@ export default function ProductFormModal({
               htmlFor={`${formId}-unit`}
               required
               error={fieldErrors.unit}
-              hint="Puedes escribir una unidad personalizada."
+              hint="Elige una unidad estándar o selecciona Personalizada."
             >
-              <Input
+              <Select
                 id={`${formId}-unit`}
-                name="unit"
-                value={unit}
-                onChange={(e) => {
-                  setUnit(e.target.value);
-                  if (fieldErrors.unit) setFieldErrors((prev) => ({ ...prev, unit: undefined }));
-                }}
-                placeholder="UND, CAJA, KG..."
+                value={getProductUnitSelectorValue(unit)}
+                onChange={(e) => handleUnitSelection(e.target.value)}
                 hasError={Boolean(fieldErrors.unit)}
-                maxLength={PRODUCT_UNIT_MAX_LENGTH}
-              />
+              >
+                {SUGGESTED_PRODUCT_UNITS.map((option) => (
+                  <option key={option.code} value={option.code}>
+                    {option.code} — {option.label}
+                  </option>
+                ))}
+                <option value={CUSTOM_PRODUCT_UNIT_OPTION}>Personalizada</option>
+              </Select>
+              {getProductUnitSelectorValue(unit) === CUSTOM_PRODUCT_UNIT_OPTION && (
+                <Input
+                  id={`${formId}-custom-unit`}
+                  aria-label="Unidad personalizada"
+                  value={unit}
+                  onChange={(e) => {
+                    setUnit(e.target.value);
+                    if (fieldErrors.unit) {
+                      setFieldErrors((prev) => ({ ...prev, unit: undefined }));
+                    }
+                  }}
+                  placeholder="Ej. Rollo, saco, botella"
+                  hasError={Boolean(fieldErrors.unit)}
+                  maxLength={PRODUCT_UNIT_MAX_LENGTH}
+                  className="mt-2"
+                />
+              )}
             </FormField>
 
             <FormField
@@ -495,43 +525,6 @@ export default function ProductFormModal({
             </FormField>
           </div>
 
-          <div className="space-y-2 rounded-xl border border-(--border-subtle) bg-(--bg-surface-subtle)/60 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-1">
-              <span className="text-[11px] font-medium text-(--fg-secondary)">
-                Unidades sugeridas
-              </span>
-              <span className="text-[11px] text-(--fg-muted)">
-                Opcional · escribe cualquier unidad en el campo superior
-              </span>
-            </div>
-            <div className="space-y-1.5">
-              {SUGGESTED_PRODUCT_UNIT_GROUPS.map((group) => (
-                <div key={group.key} className="flex flex-wrap items-center gap-1.5">
-                  <span className="w-16 shrink-0 text-[11px] text-(--fg-muted)">
-                    {group.label}:
-                  </span>
-                  {group.units.map((preset) => {
-                    const selected = areProductUnitsEqual(unit, preset.code);
-                    return (
-                      <button
-                        key={preset.code}
-                        type="button"
-                        title={`${preset.label} (${preset.suggestedDecimals === 0 ? 'enteros' : `sugiere ${preset.suggestedDecimals} dec.`})`}
-                        onClick={() => handleSelectSuggestedUnit(preset)}
-                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                          selected
-                            ? 'border-(--border-strong) bg-(--bg-primary) text-(--fg-on-primary)'
-                            : 'border-(--border-subtle) bg-(--bg-surface) text-(--fg-secondary) hover:border-(--border-strong) hover:text-(--fg-primary)'
-                        }`}
-                      >
-                        {preset.code}
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-            </div>
-          </div>
         </section>
       </form>
     </Dialog>

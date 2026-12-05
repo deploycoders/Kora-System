@@ -53,25 +53,25 @@ export default function RateForm({
   };
 
   return (
-    <div className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-      <div className="border-b border-slate-100 pb-4 mb-5">
-        <h3 className="text-base font-semibold text-slate-900">
+    <div className="rounded-2xl border border-(--border-subtle) bg-(--bg-surface) p-4 shadow-(--shadow-card) sm:p-6">
+      <div className="mb-5 border-b border-(--border-subtle) pb-4">
+        <h3 className="text-base font-semibold text-(--fg-primary)">
           Registro manual de tasa (override excepcional / USDT)
         </h3>
-        <p className="mt-1 text-xs text-slate-500">
+        <p className="mt-1 max-w-3xl text-xs leading-5 text-(--fg-secondary)">
           Usa este formulario para registrar la referencia manual de <strong>USDT</strong> o aplicar un ajuste manual excepcional en <strong>BCV USD</strong> / <strong>BCV EUR</strong> para este negocio sin afectar a otros negocios ni a ventas históricas.
         </p>
       </div>
 
       {!canWrite && disabledReason && (
-        <div className="mb-5 rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+        <div className="mb-5 rounded-xl border border-(--warning-border) bg-(--warning-bg) p-3 text-xs leading-5 text-(--warning-fg)">
           {disabledReason}
         </div>
       )}
 
       {/* Botones de selección rápida alineados al contrato canónico SQL */}
       <div className="mb-5">
-        <label className="block text-xs font-medium text-slate-600 mb-2">
+        <label className="mb-2 block text-xs font-medium text-(--fg-secondary)">
           Moneda admitida:
         </label>
         <div className="flex flex-wrap gap-2">
@@ -83,10 +83,10 @@ export default function RateForm({
                 type="button"
                 disabled={!canWrite || isPending}
                 onClick={() => handleSelectPreset(preset.code, preset.defaultNote)}
-                className={`px-3 py-1.5 rounded border text-xs font-medium transition disabled:opacity-50 ${
+                className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   active
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 hover:border-slate-300'
+                    ? 'border-(--bg-primary) bg-(--bg-primary) text-(--fg-on-primary)'
+                    : 'border-(--border-subtle) bg-(--bg-surface-subtle) text-(--fg-secondary) hover:border-(--border-strong) hover:text-(--fg-primary)'
                 }`}
               >
                 {preset.label}
@@ -94,17 +94,17 @@ export default function RateForm({
             );
           })}
         </div>
-        <p className="mt-2 text-[11px] text-slate-500">{selectedPreset.description}</p>
+        <p className="mt-2 text-xs text-(--fg-secondary)">{selectedPreset.description}</p>
       </div>
 
       {state?.error && (
-        <div className="mb-5 rounded border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+        <div role="alert" className="mb-5 rounded-xl border border-(--danger-border) bg-(--danger-bg) p-3 text-xs text-(--danger-fg)">
           {state.error}
         </div>
       )}
 
       {state?.success && (
-        <div className="mb-5 rounded border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700 font-medium">
+        <div role="status" className="mb-5 rounded-xl border border-(--success-border) bg-(--success-bg) p-3 text-xs font-medium text-(--success-fg)">
           Tasa manual guardada y aplicada para este negocio.
         </div>
       )}
@@ -112,7 +112,7 @@ export default function RateForm({
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1" htmlFor="currency_code">
+            <label className="mb-1 block text-xs font-medium text-(--fg-secondary)" htmlFor="currency_code">
               Código canónico de moneda *
             </label>
             <select
@@ -121,7 +121,7 @@ export default function RateForm({
               value={currencyCode}
               disabled={!canWrite || isPending}
               onChange={(event) => setCurrencyCode(event.target.value as CanonicalExchangeRateCode)}
-              className="w-full rounded border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:border-slate-500 disabled:bg-slate-100"
+              className="min-h-10 w-full rounded-lg border border-(--border-strong) bg-(--bg-surface) px-3 py-2 text-sm font-medium text-(--fg-primary) outline-none transition focus:border-(--focus-ring) focus:ring-2 focus:ring-(--focus-ring-soft) disabled:cursor-not-allowed disabled:bg-(--bg-surface-subtle) disabled:text-(--fg-disabled)"
             >
               {EXCHANGE_RATE_PRESETS.map((preset) => (
                 <option key={preset.code} value={preset.code}>
@@ -132,7 +132,7 @@ export default function RateForm({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1" htmlFor="rate_value">
+            <label className="mb-1 block text-xs font-medium text-(--fg-secondary)" htmlFor="rate_value">
               Valor en Bolívares (VES) *
             </label>
             <input
@@ -146,13 +146,13 @@ export default function RateForm({
               value={rateValue}
               onChange={(event) => setRateValue(event.target.value)}
               placeholder="Ej. 52.4500"
-              className="w-full rounded border border-slate-300 px-3 py-2 font-mono text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-500 disabled:bg-slate-100"
+              className="min-h-10 w-full rounded-lg border border-(--border-strong) bg-(--bg-surface) px-3 py-2 font-mono text-sm font-semibold tabular-nums text-(--fg-primary) placeholder:text-(--fg-muted) outline-none transition focus:border-(--focus-ring) focus:ring-2 focus:ring-(--focus-ring-soft) disabled:cursor-not-allowed disabled:bg-(--bg-surface-subtle) disabled:text-(--fg-disabled)"
             />
           </div>
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1" htmlFor="source_note">
+          <label className="mb-1 block text-xs font-medium text-(--fg-secondary)" htmlFor="source_note">
             Motivo / Nota de referencia (Opcional)
           </label>
           <input
@@ -163,7 +163,7 @@ export default function RateForm({
             value={sourceNote}
             onChange={(event) => setSourceNote(event.target.value)}
             placeholder={selectedPreset.defaultNote}
-            className="w-full rounded border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-slate-500 disabled:bg-slate-100"
+            className="min-h-10 w-full rounded-lg border border-(--border-strong) bg-(--bg-surface) px-3 py-2 text-sm text-(--fg-primary) placeholder:text-(--fg-muted) outline-none transition focus:border-(--focus-ring) focus:ring-2 focus:ring-(--focus-ring-soft) disabled:cursor-not-allowed disabled:bg-(--bg-surface-subtle) disabled:text-(--fg-disabled)"
           />
         </div>
 
@@ -171,7 +171,7 @@ export default function RateForm({
           <button
             type="submit"
             disabled={!canWrite || isPending}
-            className="px-4 py-2 rounded bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition"
+            className="min-h-10 rounded-lg bg-(--bg-primary) px-4 py-2 text-sm font-semibold text-(--fg-on-primary) transition-colors hover:bg-(--bg-primary-hover) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--focus-ring) disabled:cursor-wait disabled:opacity-50"
           >
             {isPending ? 'Guardando...' : 'Guardar tasa manual'}
           </button>

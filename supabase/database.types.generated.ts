@@ -1,3 +1,6 @@
+// Tipos de la migración local pendiente 00020 añadidos desde su contrato SQL.
+// Tras aplicar esa migración en el entorno objetivo, regenerar con:
+// pnpm exec supabase gen types typescript --linked --schema public > supabase/database.types.generated.ts
 export type Json =
   | string
   | number
@@ -666,6 +669,12 @@ export type Database = {
           source_label?: string
           updated_at?: string
         }
+        Relationships: []
+      }
+      official_rate_manual_sync_attempts: {
+        Row: { attempted_at: string }
+        Insert: { attempted_at?: string }
+        Update: { attempted_at?: string }
         Relationships: []
       }
       inventory_movements: {
@@ -1924,6 +1933,10 @@ export type Database = {
           p_source_label: string
         }
         Returns: undefined
+      }
+      reserve_official_rate_sync_attempt: {
+        Args: { p_reserve?: boolean }
+        Returns: Json
       }
       sync_official_exchange_rates: {
         Args: {

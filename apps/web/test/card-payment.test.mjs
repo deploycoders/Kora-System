@@ -60,7 +60,7 @@ function makeSub(tenantId) {
   };
 }
 
-function makeMock(rpcResponses = {}) {
+function makeMock(rpcResponses = {}, { withRate = false } = {}) {
   return createMockSupabase({
     user: USER_OWNER,
     membershipByTenant: { [TENANT_A]: makeMembership(TENANT_A, USER_OWNER.id, 'owner') },
@@ -68,6 +68,23 @@ function makeMock(rpcResponses = {}) {
     productsByTenant: {
       [TENANT_A]: [{ id: PRODUCT_1, name: 'Café Molido', price_usd: 10, is_active: true }],
     },
+    tableRows: withRate
+      ? {
+          v_latest_official_exchange_rates: [],
+          v_latest_exchange_rates: [],
+          exchange_rates: [
+            {
+              id: '99999999-9999-4999-8999-999999999992',
+              tenant_id: TENANT_A,
+              currency_code: 'bcv_usd',
+              rate_value: 50,
+              source_note: 'Tasa de prueba',
+              created_at: '2026-12-02T12:00:00Z',
+            },
+          ],
+          v_official_rate_sync_status: [],
+        }
+      : {},
     rpcResponses,
   });
 }
@@ -121,7 +138,7 @@ test('CARD-01: pago completo con tarjeta USD y pago completo con tarjeta BS (con
   ]);
 
   // 1b. Tarjeta BS (1000 Bs @ 50 Bs./USD = $20 exactos)
-  const mockBs = makeMock();
+  const mockBs = makeMock({}, { withRate: true });
   testState.supabaseClient = mockBs;
   const resBs = await salesActions.createDeliveryNoteAction(
     null,
@@ -146,7 +163,7 @@ test('CARD-02: pago mixto efectivo + tarjeta, rechazo de tarjeta USDT y bloqueo 
   testState.cookieStore = createMemoryCookieStore({ kora_tenant_id: TENANT_A });
 
   // 2a. Pago mixto: tarjeta BS (500 Bs @ 50 = $10) + efectivo USD ($15) sobre $20 -> válido, vuelto solo desde efectivo
-  const mockMixed = makeMock();
+  const mockMixed = makeMock({}, { withRate: true });
   testState.supabaseClient = mockMixed;
   const mixedRes = await salesActions.createDeliveryNoteAction(
     null,
@@ -197,7 +214,7 @@ test('CARD-02: pago mixto efectivo + tarjeta, rechazo de tarjeta USDT y bloqueo 
       payments: [{ method: 'card', currency: 'BS', amount: '1000', rate: '' }],
     })
   );
-  assert.match(noRateRes.error ?? '', /tasa del pago en BS es obligatoria/i);
+  assert.match(noRateRes.error ?? '', /no hay una tasa operativa válida/i);
   assert.equal(mockNoRate.rpcCalls.length, 0);
 });
 

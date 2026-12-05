@@ -11,6 +11,38 @@ export type OfficialRateSyncStateRow = Omit<
   'last_error'
 >;
 
+export type OfficialRateManualSyncQuota = {
+  authorized: true;
+  reserved: boolean;
+  attempts_used: number;
+  attempts_remaining: number;
+  available_at: string | null;
+};
+
+function parseOfficialRateManualSyncQuota(value: unknown): OfficialRateManualSyncQuota | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const quota = value as Record<string, unknown>;
+  if (
+    quota.authorized !== true ||
+    typeof quota.reserved !== 'boolean' ||
+    typeof quota.attempts_used !== 'number' ||
+    !Number.isInteger(quota.attempts_used) ||
+    typeof quota.attempts_remaining !== 'number' ||
+    !Number.isInteger(quota.attempts_remaining) ||
+    !(quota.available_at === null || typeof quota.available_at === 'string')
+  ) {
+    return null;
+  }
+
+  return {
+    authorized: true,
+    reserved: quota.reserved,
+    attempts_used: quota.attempts_used,
+    attempts_remaining: quota.attempts_remaining,
+    available_at: quota.available_at,
+  };
+}
+
 function isMissingSchemaObjectError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const candidate = error as { code?: unknown; message?: unknown };
@@ -212,4 +244,24 @@ export async function recordOfficialRateSyncFailureRpc(
     p_source_label: input.sourceLabel,
     p_error_message: input.errorMessage,
   });
+}
+
+/** Consulta la cuota (reserve=false) o reserva atomica global (reserve=true). */
+export async function reserveOfficialRateSyncAttempt(
+  client: AppSupabaseClient,
+  reserve: boolean
+): Promise<{ data: OfficialRateManualSyncQuota | null; error: unknown }> {
+  const { data, error } = await client.rpc('reserve_official_rate_sync_attempt', {
+    p_reserve: reserve,
+  });
+  if (error) return { data: null, error };
+
+  const quota = parseOfficialRateManualSyncQuota(data);
+  if (!quota) {
+    return {
+      data: null,
+      error: new Error('Respuesta inválida de la cuota de sincronización oficial.'),
+    };
+  }
+  return { data: quota, error: null };
 }

@@ -51,7 +51,7 @@ function activeSub(tenantId, status = 'active') {
   };
 }
 
-function makeAuthorizedMock({ role = 'cajero', subStatus = 'active' } = {}) {
+function makeAuthorizedMock({ role = 'cajero', subStatus = 'active', withRate = false } = {}) {
   return createMockSupabase({
     user: USER_CAJERO,
     membershipByTenant: {
@@ -67,6 +67,36 @@ function makeAuthorizedMock({ role = 'cajero', subStatus = 'active' } = {}) {
         { id: PRODUCT_INACTIVE, name: 'Descontinuado', price_usd: 5.0, is_active: false },
       ],
     },
+    tableRows: withRate
+      ? {
+          v_latest_official_exchange_rates: [
+            {
+              id: '99999999-9999-4999-8999-999999999991',
+              currency_code: 'bcv_usd',
+              rate_value: 50,
+              effective_date: '2026-12-01',
+              revision: 1,
+              is_correction: false,
+              provider_id: 'bcv_today_v1',
+              source_label: 'BCV de prueba',
+              captured_at: '2026-12-01T12:00:00Z',
+              created_at: '2026-12-01T12:00:00Z',
+            },
+          ],
+          v_latest_exchange_rates: [],
+          exchange_rates: [
+            {
+              id: '99999999-9999-4999-8999-999999999992',
+              tenant_id: TENANT_A,
+              currency_code: 'bcv_usd',
+              rate_value: 50,
+              source_note: 'Tasa de prueba',
+              created_at: '2026-12-02T12:00:00Z',
+            },
+          ],
+          v_official_rate_sync_status: [],
+        }
+      : {},
   });
 }
 
@@ -127,7 +157,7 @@ test('GAP-05 (1): venta pagada con un único método exacto (con IVA)', async ()
 });
 
 test('GAP-05 (2): venta pagada con dos métodos mixtos (USD + BS con tasa)', async () => {
-  const mock = makeAuthorizedMock();
+  const mock = makeAuthorizedMock({ withRate: true });
   testState.supabaseClient = mock;
   testState.cookieStore = createMemoryCookieStore({ kora_tenant_id: TENANT_A });
 
@@ -163,7 +193,7 @@ test('GAP-05 (2): venta pagada con dos métodos mixtos (USD + BS con tasa)', asy
 });
 
 test('GAP-05 (3): venta pagada con tres métodos mixtos (orden preservado para PostgreSQL)', async () => {
-  const mock = makeAuthorizedMock();
+  const mock = makeAuthorizedMock({ withRate: true });
   testState.supabaseClient = mock;
   testState.cookieStore = createMemoryCookieStore({ kora_tenant_id: TENANT_A });
 
@@ -204,7 +234,7 @@ test('GAP-05 (3): venta pagada con tres métodos mixtos (orden preservado para P
 });
 
 test('GAP-05 (4): suma inferior al total (pago parcial o vacío) es rechazada sin llamar al RPC', async () => {
-  const mock = makeAuthorizedMock();
+  const mock = makeAuthorizedMock({ withRate: true });
   testState.supabaseClient = mock;
   testState.cookieStore = createMemoryCookieStore({ kora_tenant_id: TENANT_A });
 
@@ -237,7 +267,7 @@ test('GAP-05 (4): suma inferior al total (pago parcial o vacío) es rechazada si
 });
 
 test('GAP-05 (5): suma superior al total rechaza excedentes electrónicos y vuelto inválido; preserva vuelto válido en efectivo', async () => {
-  const mock = makeAuthorizedMock();
+  const mock = makeAuthorizedMock({ withRate: true });
   testState.supabaseClient = mock;
   testState.cookieStore = createMemoryCookieStore({ kora_tenant_id: TENANT_A });
 

@@ -115,6 +115,9 @@ export default async function VentasPage({
   const categories = (categoriesRes.data ?? []) as ProductCategoryRow[];
   const customers = (customersRes.data ?? []) as CustomerRow[];
   const defaultBcvRate = ratesBundle?.bcvUsdRate?.rate_value;
+  const defaultBcvRateSource = ratesBundle?.bcvUsdRate?.source_label;
+  const defaultBcvRateDate =
+    ratesBundle?.bcvUsdRate?.effective_date ?? ratesBundle?.bcvUsdRate?.updated_at;
   const hasOpenCash = Boolean(openCashRes.data);
 
   return (
@@ -127,6 +130,9 @@ export default async function VentasPage({
       customersEnabled={customersEnabled}
       defaultIva={defaultIva}
       defaultBcvRate={defaultBcvRate}
+      defaultBcvRateSource={defaultBcvRateSource}
+      defaultBcvRateDate={defaultBcvRateDate}
+      canOverrideRate={role === 'owner' || role === 'admin'}
       canSell={canSell}
       canVoid={canVoid}
       hasOpenCash={hasOpenCash}

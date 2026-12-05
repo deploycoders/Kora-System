@@ -23,6 +23,7 @@ import {
 } from '../src/platform-plans.ts';
 import {
   DEFAULT_PRODUCT_UNIT,
+  CUSTOM_PRODUCT_UNIT_OPTION,
   PRODUCT_UNIT_MAX_LENGTH,
   SUGGESTED_PRODUCT_UNITS,
   SUGGESTED_PRODUCT_UNIT_GROUPS,
@@ -31,10 +32,13 @@ import {
   countQuantityDecimals,
   findSuggestedProductUnit,
   formatProductQuantityValue,
+  getProductUnitSelectorValue,
   getQuantityInputStep,
   getQuantityStep,
   hasHomogeneousUnits,
   normalizeProductUnit,
+  resolveUnitChangeDecimals,
+  selectProductUnitOption,
   stepQuantityByPrecision,
   validateProductUnit,
   validateQuantityDecimals,
@@ -477,6 +481,23 @@ test('Generalización catálogo (domain): DEFAULT_PRODUCT_UNIT, unidades sugerid
   });
   assert.equal(validateProductUnit('a'.repeat(24)).ok, true);
   assert.equal(validateProductUnit('a'.repeat(25)).ok, false);
+});
+
+test('Selector de unidad: catálogo, personalizadas, históricas y precisión decimal', () => {
+  assert.equal(getProductUnitSelectorValue('kg'), 'KG');
+  assert.equal(selectProductUnitOption('PZA', 'UND'), 'PZA');
+
+  assert.equal(getProductUnitSelectorValue('Rollo'), CUSTOM_PRODUCT_UNIT_OPTION);
+  assert.equal(selectProductUnitOption(CUSTOM_PRODUCT_UNIT_OPTION, 'KG'), '');
+  assert.equal(selectProductUnitOption(CUSTOM_PRODUCT_UNIT_OPTION, 'Rollo'), 'Rollo');
+  assert.equal(selectProductUnitOption('CAJA', 'Rollo'), 'CAJA');
+
+  // Las unidades históricas no estándar se conservan al editar; los decimales
+  // siguen siendo los almacenados cuando el usuario ya los definió.
+  assert.equal(selectProductUnitOption(CUSTOM_PRODUCT_UNIT_OPTION, '  saco grande  '), '  saco grande  ');
+  assert.equal(resolveUnitChangeDecimals('2', 3, true), '2');
+  assert.equal(resolveUnitChangeDecimals('0', 3, false), '3');
+  assert.equal(validateQuantityDecimals(2).ok, true);
 });
 
 test('Generalización catálogo (domain): precisión 0-4, validación de stock, steppers exactos y homogeneidad de unidades', () => {

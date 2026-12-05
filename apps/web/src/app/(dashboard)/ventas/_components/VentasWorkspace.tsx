@@ -19,6 +19,9 @@ export default function VentasWorkspace({
   customersEnabled,
   defaultIva,
   defaultBcvRate,
+  defaultBcvRateSource,
+  defaultBcvRateDate,
+  canOverrideRate,
   canSell,
   canVoid,
   hasOpenCash,
@@ -31,6 +34,9 @@ export default function VentasWorkspace({
   customersEnabled: boolean;
   defaultIva: number;
   defaultBcvRate?: number;
+  defaultBcvRateSource?: string;
+  defaultBcvRateDate?: string;
+  canOverrideRate: boolean;
   canSell: boolean;
   canVoid: boolean;
   hasOpenCash: boolean;
@@ -129,6 +135,9 @@ export default function VentasWorkspace({
           customersEnabled={customersEnabled}
           defaultIva={defaultIva}
           defaultBcvRate={defaultBcvRate}
+          defaultBcvRateSource={defaultBcvRateSource}
+          defaultBcvRateDate={defaultBcvRateDate}
+          canOverrideRate={canOverrideRate}
           hasOpenCash={hasOpenCash}
           onSuccessComplete={() => setMode('historial')}
         />

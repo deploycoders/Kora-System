@@ -74,25 +74,25 @@ type PaymentDraft = {
   method: SqlPaymentMethod;
   currency: SqlPaymentCurrency;
   amount: string;
-  exchangeRate: string;
   reference: string;
 };
 
-function createPaymentDraft(
-  id: number,
-  method: SqlPaymentMethod,
-  defaultBcvRate?: number,
-  currencyOverride?: SqlPaymentCurrency
-): PaymentDraft {
-  const currency = currencyOverride ?? SQL_PAYMENT_METHOD_CURRENCY[method];
+function createPaymentDraft(id: number, method: SqlPaymentMethod): PaymentDraft {
+  const currency = SQL_PAYMENT_METHOD_CURRENCY[method];
   return {
     id,
     method,
     currency,
     amount: '',
-    exchangeRate: currency === 'BS' ? (defaultBcvRate ? String(defaultBcvRate) : '') : '1',
     reference: '',
   };
+}
+
+function formatExchangeRate(rate: number): string {
+  return rate.toLocaleString('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+  });
 }
 
 export default function DeliveryNoteForm({
@@ -102,6 +102,9 @@ export default function DeliveryNoteForm({
   customersEnabled = true,
   defaultIva,
   defaultBcvRate,
+  defaultBcvRateSource,
+  defaultBcvRateDate,
+  canOverrideRate = false,
   hasOpenCash = true,
   onSuccessComplete,
 }: {
@@ -111,6 +114,9 @@ export default function DeliveryNoteForm({
   customersEnabled?: boolean;
   defaultIva: number;
   defaultBcvRate?: number;
+  defaultBcvRateSource?: string;
+  defaultBcvRateDate?: string;
+  canOverrideRate?: boolean;
   hasOpenCash?: boolean;
   onSuccessComplete?: () => void;
 }) {
@@ -133,8 +139,14 @@ export default function DeliveryNoteForm({
   const [notes, setNotes] = useState('');
   const [ivaRate, setIvaRate] = useState(String(defaultIva));
   const [cartItems, setCartItems] = useState<CartItemDraft[]>([]);
+  const [rateOverrideEnabled, setRateOverrideEnabled] = useState(false);
+  const [operationRateOverride, setOperationRateOverride] = useState(
+    defaultBcvRate && Number.isFinite(defaultBcvRate) && defaultBcvRate > 0
+      ? String(defaultBcvRate)
+      : ''
+  );
   const [payments, setPayments] = useState<PaymentDraft[]>(() => [
-    createPaymentDraft(1, 'cash_usd', defaultBcvRate),
+    createPaymentDraft(1, 'cash_usd'),
   ]);
 
   // Overlays UI
@@ -142,6 +154,24 @@ export default function DeliveryNoteForm({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [editingPriceId, setEditingPriceId] = useState<number | null>(null);
+
+  const parsedOverrideRate = Number(operationRateOverride);
+  const activeBcvRate = rateOverrideEnabled
+    ? Number.isFinite(parsedOverrideRate) && parsedOverrideRate > 0
+      ? parsedOverrideRate
+      : undefined
+    : typeof defaultBcvRate === 'number' && Number.isFinite(defaultBcvRate) && defaultBcvRate > 0
+      ? defaultBcvRate
+      : undefined;
+
+  useEffect(() => {
+    if (rateOverrideEnabled) return;
+    setOperationRateOverride(
+      defaultBcvRate && Number.isFinite(defaultBcvRate) && defaultBcvRate > 0
+        ? String(defaultBcvRate)
+        : ''
+    );
+  }, [defaultBcvRate, rateOverrideEnabled]);
 
   useEffect(() => {
     if (!isPending) {
@@ -174,7 +204,13 @@ export default function DeliveryNoteForm({
       setNotes('');
       setIvaRate(String(defaultIva));
       setCartItems([]);
-      setPayments([createPaymentDraft(1, 'cash_usd', defaultBcvRate)]);
+      setRateOverrideEnabled(false);
+      setOperationRateOverride(
+        defaultBcvRate && Number.isFinite(defaultBcvRate) && defaultBcvRate > 0
+          ? String(defaultBcvRate)
+          : ''
+      );
+      setPayments([createPaymentDraft(1, 'cash_usd')]);
       setConfirmOpen(false);
       setMobileSheetOpen(false);
       setLocalError(null);
@@ -366,12 +402,7 @@ export default function DeliveryNoteForm({
     for (const payment of payments) {
       const amount = Number(payment.amount);
       const currency = payment.currency;
-      const rate =
-        currency === 'BS'
-          ? Number(payment.exchangeRate)
-          : payment.exchangeRate.trim() !== ''
-            ? Number(payment.exchangeRate)
-            : 1;
+      const rate = currency === 'BS' ? activeBcvRate ?? Number.NaN : 1;
       if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(rate) || rate <= 0) {
         continue;
       }
@@ -408,13 +439,13 @@ export default function DeliveryNoteForm({
       remainingUsd,
       hasStockWarning,
     };
-  }, [cartItems, ivaRate, payments, productsById]);
+  }, [activeBcvRate, cartItems, ivaRate, payments, productsById]);
 
   const addPaymentRow = () => {
     nextIdRef.current += 1;
     setPayments((prev) => [
       ...prev,
-      createPaymentDraft(nextIdRef.current, 'pago_movil', defaultBcvRate),
+      createPaymentDraft(nextIdRef.current, 'pago_movil'),
     ]);
   };
 
@@ -431,8 +462,6 @@ export default function DeliveryNoteForm({
               ...row,
               method,
               currency,
-              exchangeRate:
-                currency === 'BS' ? (defaultBcvRate ? String(defaultBcvRate) : '') : '1',
             }
           : row
       )
@@ -446,8 +475,6 @@ export default function DeliveryNoteForm({
           ? {
               ...row,
               currency,
-              exchangeRate:
-                currency === 'BS' ? (defaultBcvRate ? String(defaultBcvRate) : '') : '1',
             }
           : row
       )
@@ -465,7 +492,7 @@ export default function DeliveryNoteForm({
         .map((row) => {
           const amount = Number(row.amount);
           const currency = row.currency;
-          const rate = currency === 'BS' ? Number(row.exchangeRate) : 1;
+          const rate = currency === 'BS' ? activeBcvRate ?? Number.NaN : 1;
           if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(rate) || rate <= 0) {
             return null;
           }
@@ -492,7 +519,7 @@ export default function DeliveryNoteForm({
       const filled = computeRemainingForPaymentMethod(
         neededUsd > 0 ? neededUsd : preview.totalUsd,
         target.method,
-        target.exchangeRate,
+        activeBcvRate === undefined ? '' : String(activeBcvRate),
         target.currency
       );
       if (!filled) {
@@ -505,6 +532,16 @@ export default function DeliveryNoteForm({
 
   const handleRequestReview = () => {
     setLocalError(null);
+    if (rateOverrideEnabled && activeBcvRate === undefined) {
+      setLocalError('Ingresa una tasa excepcional positiva y válida para esta operación.');
+      return;
+    }
+    if (payments.some((payment) => payment.currency === 'BS') && activeBcvRate === undefined) {
+      setLocalError(
+        'No hay una tasa operativa válida para convertir pagos en bolívares. Actualiza las tasas o solicita un ajuste autorizado.'
+      );
+      return;
+    }
     if (cartItems.length === 0) {
       setLocalError('Agrega al menos un producto del catálogo para emitir la nota.');
       return;
@@ -537,6 +574,10 @@ export default function DeliveryNoteForm({
     formData.set('customer_id', customersEnabled ? customerId : '');
     formData.set('iva_rate', ivaRate);
     formData.set('notes', notes);
+    formData.set('rate_override_enabled', rateOverrideEnabled ? 'true' : 'false');
+    if (rateOverrideEnabled) {
+      formData.set('operation_rate_override', operationRateOverride);
+    }
 
     for (const item of cartItems) {
       formData.append('item_product_id', item.productId);
@@ -548,7 +589,6 @@ export default function DeliveryNoteForm({
       formData.append('payment_method', payment.method);
       formData.append('payment_currency', payment.currency);
       formData.append('payment_amount', payment.amount);
-      formData.append('payment_exchange_rate', payment.exchangeRate);
       formData.append('payment_reference', payment.reference);
     }
 
@@ -560,7 +600,7 @@ export default function DeliveryNoteForm({
 
   const activeError = localError || state?.error || null;
   const totalBsEquivalent =
-    defaultBcvRate && defaultBcvRate > 0 ? roundMoney(preview.totalUsd * defaultBcvRate) : null;
+    activeBcvRate !== undefined ? roundMoney(preview.totalUsd * activeBcvRate) : null;
 
   // Panel reutilizable del Carrito, Cliente, Resumen y Cobro (sticky en escritorio / Bottom Sheet en móvil)
   const checkoutPanelContent = (
@@ -772,12 +812,32 @@ export default function DeliveryNoteForm({
         <div className="flex items-baseline justify-between gap-2 border-t border-(--border-subtle) pt-2.5">
           <div>
             <div className="font-semibold text-(--fg-primary)">Total estimado</div>
-            {defaultBcvRate ? (
-              <div className="mt-0.5 font-mono text-[11px] tabular-nums text-(--fg-muted)">
-                Tasa BCV: {Number(defaultBcvRate).toFixed(2)} Bs./USD
+            {activeBcvRate !== undefined ? (
+              <div className="mt-1 space-y-0.5 text-[11px] text-(--fg-secondary)">
+                <div className="font-mono tabular-nums">
+                  Tasa aplicada: {formatExchangeRate(activeBcvRate)} Bs./USD
+                </div>
+                {rateOverrideEnabled ? (
+                  <>
+                    <div className="text-(--warning-fg)">Ajuste excepcional · solo esta operación</div>
+                    {defaultBcvRateSource && (
+                      <div>
+                        Base automática: {defaultBcvRateSource}
+                        {defaultBcvRateDate ? ` · ${defaultBcvRateDate.slice(0, 10)}` : ''}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div>
+                    {defaultBcvRateSource ?? 'Tasa operativa vigente'}
+                    {defaultBcvRateDate ? ` · ${defaultBcvRateDate.slice(0, 10)}` : ''}
+                  </div>
+                )}
               </div>
             ) : (
-              <div className="mt-0.5 text-[11px] text-(--fg-muted)">Sin tasa BCV configurada</div>
+              <div className="mt-1 text-[11px] text-(--warning-fg)">
+                Sin una tasa operativa válida para pagos en bolívares.
+              </div>
             )}
           </div>
           <div className="text-right">
@@ -791,6 +851,61 @@ export default function DeliveryNoteForm({
             )}
           </div>
         </div>
+
+        {canOverrideRate && !rateOverrideEnabled && (
+          <button
+            type="button"
+            onClick={() => {
+              setOperationRateOverride(
+                defaultBcvRate && Number.isFinite(defaultBcvRate) && defaultBcvRate > 0
+                  ? String(defaultBcvRate)
+                  : ''
+              );
+              setRateOverrideEnabled(true);
+            }}
+            disabled={isPending}
+            className="text-xs font-medium text-(--fg-secondary) underline decoration-(--border-strong) underline-offset-4 transition hover:text-(--fg-primary) disabled:opacity-50"
+          >
+            Modificar tasa para esta operación
+          </button>
+        )}
+
+        {canOverrideRate && rateOverrideEnabled && (
+          <div className="flex flex-col gap-2 rounded-lg border border-(--warning-border) bg-(--warning-bg) p-3 sm:flex-row sm:items-end">
+            <div className="min-w-0 flex-1">
+              <label
+                htmlFor="operation_rate_override"
+                className="mb-1 block text-[11px] font-medium text-(--warning-fg)"
+              >
+                Tasa excepcional (Bs./USD)
+              </label>
+              <input
+                id="operation_rate_override"
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0"
+                value={operationRateOverride}
+                onChange={(event) => setOperationRateOverride(event.target.value)}
+                disabled={isPending}
+                className="h-9 w-full rounded-lg border border-(--warning-border) bg-(--bg-surface) px-2.5 font-mono text-xs tabular-nums text-(--fg-primary) placeholder:text-(--fg-muted) focus:border-(--focus-ring) focus:outline-none focus:ring-2 focus:ring-(--focus-ring-soft)"
+              />
+              <p className="mt-1 text-[11px] leading-4 text-(--warning-fg)">
+                Solo afecta conversiones y el snapshot de esta venta; no cambia la tasa del negocio.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setRateOverrideEnabled(false)}
+              disabled={isPending}
+              className="shrink-0"
+            >
+              Cancelar ajuste
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* 4. Cobro (simple o mixto) */}
@@ -821,14 +936,12 @@ export default function DeliveryNoteForm({
             const isBs = currency === 'BS';
             const supportsMultiCurrency = methodMeta.allowedCurrencies.length > 1;
             const parsedAmount = Number(payment.amount);
-            const parsedRate = Number(payment.exchangeRate);
             const rowUsdEquivalent =
               isBs &&
               Number.isFinite(parsedAmount) &&
               parsedAmount > 0 &&
-              Number.isFinite(parsedRate) &&
-              parsedRate > 0
-                ? convertToUsd(parsedAmount, parsedRate)
+              activeBcvRate !== undefined
+                ? convertToUsd(parsedAmount, activeBcvRate)
                 : null;
 
             return (
@@ -937,27 +1050,13 @@ export default function DeliveryNoteForm({
                   {isBs && (
                     <div>
                       <label className="mb-1 block text-[11px] font-medium text-(--fg-secondary)">
-                        Tasa (Bs./USD)
+                        Tasa aplicada (Bs./USD)
                       </label>
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        step="any"
-                        min="0"
-                        placeholder="Ej. 50.00"
-                        value={payment.exchangeRate}
-                        onChange={(event) =>
-                          setPayments((prev) =>
-                            prev.map((row) =>
-                              row.id === payment.id
-                                ? { ...row, exchangeRate: event.target.value }
-                                : row
-                            )
-                          )
-                        }
-                        disabled={isPending}
-                        className="h-9 w-full rounded-lg border border-(--border-strong) bg-(--bg-surface) px-2.5 font-mono text-xs tabular-nums text-(--fg-primary) focus:border-(--focus-ring) focus:outline-none focus:ring-2 focus:ring-(--focus-ring-soft)"
-                      />
+                      <div className="flex h-9 w-full items-center rounded-lg border border-(--border-subtle) bg-(--bg-surface-subtle) px-2.5 font-mono text-xs tabular-nums text-(--fg-primary)">
+                        {activeBcvRate !== undefined
+                          ? formatExchangeRate(activeBcvRate)
+                          : 'No disponible'}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1235,7 +1334,7 @@ export default function DeliveryNoteForm({
                 const isLowStock = !isOutOfStock && stockQty <= minStock;
                 const priceUsd = Number(product.price_usd ?? 0);
                 const priceBs =
-                  defaultBcvRate && defaultBcvRate > 0 ? roundMoney(priceUsd * defaultBcvRate) : null;
+                  activeBcvRate !== undefined ? roundMoney(priceUsd * activeBcvRate) : null;
 
                 return (
                   <div

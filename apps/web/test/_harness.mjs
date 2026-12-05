@@ -261,6 +261,7 @@ export function createMockSupabase({
   cashSessions = [],
   cashSessionsError = null,
   cashClosures = [],
+  tableRows = {},
   rpcResponses = {},
 } = {}) {
   const rpcCalls = [];
@@ -466,6 +467,27 @@ export function createMockSupabase({
           return Promise.resolve({ data: null, error: null });
         },
         then(resolve, reject) {
+          if (Array.isArray(tableRows[table])) {
+            const filtered = tableRows[table].filter((row) => {
+              for (const [column, value] of Object.entries(filters)) {
+                if (column.startsWith('gte:')) {
+                  if (row[column.slice(4)] < value) return false;
+                } else if (column.startsWith('lt:')) {
+                  if (row[column.slice(3)] >= value) return false;
+                } else if (column.startsWith('is:')) {
+                  if (row[column.slice(3)] !== value) return false;
+                } else if (row[column] !== value) {
+                  return false;
+                }
+              }
+              for (const [column, values] of Object.entries(inFilters)) {
+                if (!values.includes(row[column])) return false;
+              }
+              return true;
+            });
+            const sliced = limitCount === null ? filtered : filtered.slice(0, limitCount);
+            return Promise.resolve({ data: sliced, error: null }).then(resolve, reject);
+          }
           if (table === 'tenant_memberships') {
             if (membershipsError) {
               return Promise.resolve({ data: null, error: membershipsError }).then(resolve, reject);

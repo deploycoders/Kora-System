@@ -3,6 +3,7 @@ import { createClient as createSupabaseJsClient } from '@supabase/supabase-js';
 import {
   isPlatformAdmin,
   recordOfficialRateSyncFailureRpc,
+  reserveOfficialRateSyncAttempt,
   syncOfficialExchangeRatesRpc,
   type AppSupabaseClient,
 } from '@kora/db';
@@ -103,6 +104,47 @@ function createScheduledSyncClient(): AppSupabaseClient | null {
  * periódico en infraestructura (Vercel Cron / GitHub Actions / cron externo) queda pendiente
  * de configuración en el entorno de despliegue.
  */
+function errorCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object' || !('code' in error)) return null;
+  return typeof error.code === 'string' ? error.code : null;
+}
+
+async function resolveManualAdmin() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { response: Response.json({ ok: false, error: 'Debes iniciar sesión.' }, { status: 401 }) };
+
+  const { data: adminCheck, error } = await isPlatformAdmin(supabase);
+  if (error) {
+    console.error('[official-rates-sync] platform admin check failed:', error.code);
+    return { response: Response.json({ ok: false, error: 'No se pudo verificar el acceso.' }, { status: 503 }) };
+  }
+  if (adminCheck !== true) {
+    return { response: Response.json({ ok: false, error: 'Solo un administrador de plataforma puede actualizar estas tasas.' }, { status: 403 }) };
+  }
+  return { client: supabase };
+}
+
+async function getManualQuota() {
+  const admin = await resolveManualAdmin();
+  if ('response' in admin) return admin.response;
+  const quotaResult = await reserveOfficialRateSyncAttempt(admin.client, false);
+  if (quotaResult.error || !quotaResult.data) {
+    const code = errorCode(quotaResult.error);
+    if (code === '42501') {
+      return Response.json({ ok: false, error: 'Solo un administrador de plataforma puede consultar la cuota.' }, { status: 403 });
+    }
+    if (code === '42883' || code === 'PGRST202') {
+      return Response.json({ ok: false, error: 'La cuota manual requiere instalar la actualización del servidor.' }, { status: 503 });
+    }
+    console.error('[official-rates-sync] quota status failed:', code ?? 'unknown');
+    return Response.json({ ok: false, error: 'No se pudo consultar la disponibilidad de sincronización.' }, { status: 503 });
+  }
+  return Response.json({ ok: true, quota: quotaResult.data });
+}
+
 async function handleOfficialRatesSync(request: Request) {
   const expectedSecret =
     process.env.KORA_RATES_SYNC_SECRET?.trim() || process.env.CRON_SECRET?.trim() || '';
@@ -124,17 +166,10 @@ async function handleOfficialRatesSync(request: Request) {
       );
     }
   } else {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (user) {
-      const { data: adminCheck } = await isPlatformAdmin(supabase);
-      if (adminCheck === true) {
-        authorizedMode = 'platform_admin';
-        dbClient = supabase;
-      }
-    }
+    const admin = await resolveManualAdmin();
+    if ('response' in admin) return admin.response;
+    authorizedMode = 'platform_admin';
+    dbClient = admin.client;
   }
 
   if (!authorizedMode || !dbClient) {
@@ -144,14 +179,34 @@ async function handleOfficialRatesSync(request: Request) {
     );
   }
 
-  let force = false;
-  try {
-    const body = (await request.json().catch(() => null)) as { force?: unknown } | null;
-    if (body && body.force === true && authorizedMode === 'platform_admin') {
-      force = true;
+  let quota: Awaited<ReturnType<typeof reserveOfficialRateSyncAttempt>>['data'] = null;
+  if (authorizedMode === 'platform_admin') {
+    // La reserva se hace antes de crear/ejecutar el proveedor. El RPC vuelve a
+    // validar platform_admin y serializa las solicitudes en PostgreSQL.
+    const reservation = await reserveOfficialRateSyncAttempt(dbClient, true);
+    if (reservation.error || !reservation.data) {
+      const code = errorCode(reservation.error);
+      if (code === '42501') {
+        return Response.json({ ok: false, error: 'Solo un administrador de plataforma puede actualizar estas tasas.' }, { status: 403 });
+      }
+      if (code === '42883' || code === 'PGRST202') {
+        return Response.json({ ok: false, error: 'La cuota manual requiere instalar la actualización del servidor.' }, { status: 503 });
+      }
+      console.error('[official-rates-sync] quota reservation failed:', code ?? 'unknown');
+      return Response.json({ ok: false, error: 'No se pudo reservar un intento de sincronización.' }, { status: 503 });
     }
-  } catch {
-    force = false;
+    quota = reservation.data;
+    if (!quota.reserved) {
+      return Response.json(
+        {
+          ok: false,
+          code: 'RATE_LIMITED',
+          error: 'Se alcanzó el límite de tres solicitudes manuales por hora.',
+          quota,
+        },
+        { status: 429 }
+      );
+    }
   }
 
   const provider = new BcvTodayRateProvider();
@@ -161,7 +216,9 @@ async function handleOfficialRatesSync(request: Request) {
     store,
     scheduleConfig: {
       extraHolidays: parseExtraHolidaysFromEnv(),
-      force,
+      // Las acciones manuales siempre solicitan actualización inmediata, pero
+      // siguen consumiendo cuota; solo el secreto distingue al cron.
+      force: authorizedMode === 'platform_admin',
     },
   });
 
@@ -173,12 +230,13 @@ async function handleOfficialRatesSync(request: Request) {
       {
         ok: false,
         outcome: result.outcome,
-        error:
-          result.outcome === 'store_error'
-            ? 'No se pudo persistir la sincronización de tasas oficiales.'
-            : result.error,
+        code: result.outcome === 'provider_error' ? 'PROVIDER_ERROR' : 'SYNC_ERROR',
+        error: result.outcome === 'store_error'
+          ? 'No se pudo guardar la actualización de tasas oficiales.'
+          : 'El proveedor no respondió con tasas válidas. Se conserva la última actualización.',
         preservedLastValidRates: result.preservedLastValidRates,
         schedule: result.schedule,
+        ...(quota ? { quota } : {}),
       },
       { status: result.outcome === 'provider_error' ? 502 : 500 }
     );
@@ -190,11 +248,13 @@ async function handleOfficialRatesSync(request: Request) {
     schedule: result.schedule,
     insertedRows: result.outcome === 'skipped_schedule' ? 0 : result.persist.insertedRows,
     effectiveDate: result.outcome === 'skipped_schedule' ? null : result.snapshot.effectiveDate,
+    lastSuccessfulAt: result.outcome === 'skipped_schedule' ? null : result.persist.syncedAt,
+    ...(quota ? { quota } : {}),
   });
 }
 
-export async function GET(request: Request) {
-  return handleOfficialRatesSync(request);
+export async function GET() {
+  return getManualQuota();
 }
 
 export async function POST(request: Request) {

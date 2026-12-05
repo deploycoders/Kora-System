@@ -1,4 +1,5 @@
 export const DEFAULT_PRODUCT_UNIT = 'UND' as const;
+export const CUSTOM_PRODUCT_UNIT_OPTION = '__custom__' as const;
 export const PRODUCT_UNIT_MIN_LENGTH = 1;
 export const PRODUCT_UNIT_MAX_LENGTH = 24;
 export const MIN_QUANTITY_DECIMALS = 0;
@@ -92,6 +93,39 @@ export function findSuggestedProductUnit(
   return (
     SUGGESTED_PRODUCT_UNITS.find((u) => u.code.toLowerCase() === normalized) ?? null
   );
+}
+
+/**
+ * Resolves the value shown by the single unit selector. Values outside the
+ * current standard catalog remain editable as custom units for compatibility.
+ */
+export function getProductUnitSelectorValue(
+  rawUnit: string | null | undefined
+): string {
+  return findSuggestedProductUnit(rawUnit)?.code ?? CUSTOM_PRODUCT_UNIT_OPTION;
+}
+
+/**
+ * Keeps historical/custom text when entering custom mode, while avoiding
+ * treating a previously selected standard unit as custom text.
+ */
+export function selectProductUnitOption(
+  selectedOption: string,
+  currentUnit: string
+): string {
+  if (selectedOption === CUSTOM_PRODUCT_UNIT_OPTION) {
+    return findSuggestedProductUnit(currentUnit) ? '' : currentUnit;
+  }
+  return findSuggestedProductUnit(selectedOption)?.code ?? currentUnit;
+}
+
+/** Suggested precision applies only until the user has explicitly chosen one. */
+export function resolveUnitChangeDecimals(
+  currentDecimals: string,
+  suggestedDecimals: number,
+  hasManuallyEditedDecimals: boolean
+): string {
+  return hasManuallyEditedDecimals ? currentDecimals : String(suggestedDecimals);
 }
 
 export function validateProductUnit(

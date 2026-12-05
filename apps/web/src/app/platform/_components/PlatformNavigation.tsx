@@ -8,6 +8,7 @@ const links = [
   { href: '/platform/plans', label: 'Planes y facturación' },
   { href: '/platform/tenants', label: 'Negocios' },
   { href: '/platform/subscriptions', label: 'Suscripciones' },
+  { href: '/platform/rates', label: 'Tasas oficiales' },
   { href: '/platform/audit', label: 'Auditoría global' },
 ];
 

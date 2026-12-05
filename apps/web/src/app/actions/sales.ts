@@ -59,7 +59,7 @@ async function resolveSalesContext(
   const supabase = await createClient();
   try {
     const context = await requireTenantRole(supabase, roles, tenantId, options);
-    return { supabase, tenantId: context.tenant.id };
+    return { supabase, tenantId: context.tenant.id, role: context.role };
   } catch (error) {
     const backendError = toBackendError(error);
     if (backendError.status >= 500) {
@@ -98,8 +98,8 @@ function validateAndBuildPayment(raw: {
   method: string;
   currency: string;
   amount: FormDataEntryValue | string | number | null | undefined;
-  exchangeRate: FormDataEntryValue | string | number | null | undefined;
   reference: string | null;
+  effectiveBcvUsdRate: number | null;
 }): { payment: DeliveryNotePaymentInput } | { error: string } {
   const methodRaw = raw.method.trim();
   const currencyRaw = raw.currency.trim().toUpperCase();
@@ -124,22 +124,20 @@ function validateAndBuildPayment(raw: {
     method: methodRaw,
     currency: currencyRaw,
     amountOriginal: amount.value,
+    exchangeRateUsed: 1,
     referenceCode: raw.reference,
   };
 
-  const hasRate =
-    raw.exchangeRate !== null &&
-    raw.exchangeRate !== undefined &&
-    String(raw.exchangeRate).trim() !== '';
-
   let effectiveRate = 1;
-  if (hasRate) {
-    const rate = parsePositiveNumber(raw.exchangeRate, 'La tasa del pago');
-    if ('error' in rate) return { error: rate.error };
-    payment.exchangeRateUsed = rate.value;
-    effectiveRate = rate.value;
-  } else if (currencyRaw === 'BS') {
-    return { error: 'La tasa del pago en BS es obligatoria y debe ser mayor a cero' };
+  if (currencyRaw === 'BS') {
+    const resolvedRate = raw.effectiveBcvUsdRate;
+    if (resolvedRate === null || !Number.isFinite(resolvedRate) || resolvedRate <= 0) {
+      return {
+        error: 'No hay una tasa operativa válida para convertir pagos en bolívares. Actualiza las tasas o solicita un ajuste autorizado.',
+      };
+    }
+    payment.exchangeRateUsed = resolvedRate;
+    effectiveRate = resolvedRate;
   }
 
   const usdEquivalent =
@@ -155,7 +153,8 @@ function validateAndBuildPayment(raw: {
 }
 
 function parsePaymentsFromFormData(
-  formData: FormData
+  formData: FormData,
+  effectiveBcvUsdRate: number | null
 ): { payments: DeliveryNotePaymentInput[] } | { error: string } {
   const paymentsJsonRaw = formData.get('payments_json');
   if (paymentsJsonRaw !== null && String(paymentsJsonRaw).trim() !== '') {
@@ -183,15 +182,6 @@ function parsePaymentsFromFormData(
       if (typeof amountRaw !== 'string' && typeof amountRaw !== 'number') {
         return { error: 'El monto del pago debe ser un número positivo' };
       }
-      const rateRaw = record.exchangeRateUsed ?? record.exchange_rate_used;
-      if (
-        rateRaw !== undefined &&
-        rateRaw !== null &&
-        typeof rateRaw !== 'string' &&
-        typeof rateRaw !== 'number'
-      ) {
-        return { error: 'La tasa del pago debe ser un número positivo' };
-      }
       const refRaw = record.referenceCode ?? record.reference_code;
       if (refRaw !== undefined && refRaw !== null && typeof refRaw !== 'string') {
         return { error: 'La referencia del pago no es válida' };
@@ -202,8 +192,8 @@ function parsePaymentsFromFormData(
         method,
         currency,
         amount: amountRaw,
-        exchangeRate: rateRaw ?? null,
         reference,
+        effectiveBcvUsdRate,
       });
       if ('error' in built) return { error: built.error };
       payments.push(built.payment);
@@ -216,14 +206,12 @@ function parsePaymentsFromFormData(
     .getAll('payment_currency')
     .map((value) => String(value).trim().toUpperCase());
   const amounts = formData.getAll('payment_amount').map((value) => String(value).trim());
-  const rates = formData.getAll('payment_exchange_rate').map((value) => String(value).trim());
   const references = formData.getAll('payment_reference').map((value) => String(value).trim());
 
   const rowCount = Math.max(
     methods.length,
     currencies.length,
     amounts.length,
-    rates.length,
     references.length
   );
 
@@ -232,10 +220,9 @@ function parsePaymentsFromFormData(
     const methodRaw = methods[index] ?? '';
     const currencyRaw = currencies[index] ?? '';
     const amountRaw = amounts[index] ?? '';
-    const rateRaw = rates[index] ?? '';
     const referenceRaw = references[index] ?? '';
 
-    const hasAnyValue = Boolean(methodRaw || amountRaw || rateRaw || referenceRaw);
+    const hasAnyValue = Boolean(methodRaw || amountRaw || referenceRaw);
     if (!hasAnyValue) {
       if (currencyRaw && !isSqlPaymentCurrency(currencyRaw)) {
         return { error: 'La moneda del pago no es válida. Usa USD, BS o USDT.' };
@@ -247,8 +234,8 @@ function parsePaymentsFromFormData(
       method: methodRaw,
       currency: currencyRaw,
       amount: amountRaw,
-      exchangeRate: rateRaw,
       reference: referenceRaw || null,
+      effectiveBcvUsdRate,
     });
     if ('error' in built) return { error: built.error };
     payments.push(built.payment);
@@ -333,7 +320,45 @@ export async function createDeliveryNoteAction(
     ivaRate = parsed;
   }
 
-  const parsedPayments = parsePaymentsFromFormData(formData);
+  const overrideFlagRaw = formData.get('rate_override_enabled');
+  if (
+    overrideFlagRaw !== null &&
+    overrideFlagRaw !== 'true' &&
+    overrideFlagRaw !== 'false'
+  ) {
+    return { error: 'La opción de ajuste de tasa no es válida.' };
+  }
+  const rateOverrideEnabled = overrideFlagRaw === 'true';
+  if (rateOverrideEnabled && resolved.role !== 'owner' && resolved.role !== 'admin') {
+    return { error: 'Solo owner o admin pueden modificar la tasa para esta operación.' };
+  }
+
+  let ratesBundle: Awaited<ReturnType<typeof loadTenantEffectiveRates>> | null = null;
+  try {
+    ratesBundle = await loadTenantEffectiveRates(resolved.supabase, resolved.tenantId);
+  } catch (error) {
+    console.error('[sales-action] Could not load effective rates for sale validation', error);
+  }
+
+  const resolvedBcvUsdRate = ratesBundle?.bcvUsdRate?.rate_value;
+  const validResolvedBcvUsdRate =
+    typeof resolvedBcvUsdRate === 'number' &&
+    Number.isFinite(resolvedBcvUsdRate) &&
+    resolvedBcvUsdRate > 0
+      ? resolvedBcvUsdRate
+      : null;
+
+  let bcvUsdRateForOperation = validResolvedBcvUsdRate;
+  if (rateOverrideEnabled) {
+    const parsedOverride = parsePositiveNumber(
+      formData.get('operation_rate_override'),
+      'La tasa excepcional'
+    );
+    if ('error' in parsedOverride) return { error: parsedOverride.error };
+    bcvUsdRateForOperation = parsedOverride.value;
+  }
+
+  const parsedPayments = parsePaymentsFromFormData(formData, bcvUsdRateForOperation);
   if ('error' in parsedPayments) {
     return { error: parsedPayments.error };
   }
@@ -403,29 +428,15 @@ export async function createDeliveryNoteAction(
     };
   }
 
-  // Capturar snapshot inmutable de tasas operativas vigentes en la nota de entrega
-  // sin bloquear ni alterar la tasa específica aplicada en cada pago.
-  let rateBcvUsd: number | undefined;
-  let rateEuro: number | undefined;
-  let rateUsdt: number | undefined;
-  try {
-    const ratesBundle = await loadTenantEffectiveRates(resolved.supabase, resolved.tenantId);
-    rateBcvUsd = ratesBundle.bcvUsdRate?.rate_value;
-    rateEuro = ratesBundle.euroRate?.rate_value;
-    rateUsdt = ratesBundle.usdtRate?.rate_value;
-  } catch {
-    // Si las vistas de tasas no están disponibles, la venta sigue siendo válida
-  }
-
   const { error } = await createDeliveryNote(resolved.supabase, resolved.tenantId, {
     customerId,
     items,
     payments,
     ivaRate,
     notes,
-    rateBcvUsd,
-    rateEuro,
-    rateUsdt,
+    rateBcvUsd: bcvUsdRateForOperation ?? undefined,
+    rateEuro: ratesBundle?.euroRate?.rate_value,
+    rateUsdt: ratesBundle?.usdtRate?.rate_value,
   });
 
   if (error) {

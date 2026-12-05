@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { registerExchangeRate } from '../src/queries/rates.ts';
+import { registerExchangeRate, reserveOfficialRateSyncAttempt } from '../src/queries/rates.ts';
 import {
   getProducts,
   getProductById,
@@ -162,6 +162,44 @@ test('exchange rate registration calls its RPC with the generated PostgreSQL arg
       p_source_note: 'manual',
     },
   }]);
+});
+
+test('manual official-rate quota wrapper sends exact arguments and validates the PostgreSQL response', async () => {
+  const client = createMockClient({
+    rpcResult: {
+      data: {
+        authorized: true,
+        reserved: true,
+        attempts_used: 2,
+        attempts_remaining: 1,
+        available_at: null,
+      },
+      error: null,
+    },
+  });
+
+  const reservation = await reserveOfficialRateSyncAttempt(client, true);
+  assert.deepEqual(client.calls, [{
+    kind: 'rpc',
+    name: 'reserve_official_rate_sync_attempt',
+    args: { p_reserve: true },
+  }]);
+  assert.deepEqual(reservation, {
+    data: {
+      authorized: true,
+      reserved: true,
+      attempts_used: 2,
+      attempts_remaining: 1,
+      available_at: null,
+    },
+    error: null,
+  });
+
+  const denied = await reserveOfficialRateSyncAttempt(createMockClient({
+    rpcResult: { data: null, error: { code: '42501', message: 'forbidden' } },
+  }), true);
+  assert.equal(denied.data, null);
+  assert.equal(denied.error.code, '42501');
 });
 
 test('delivery note, item, payment reads target their real tables', async () => {

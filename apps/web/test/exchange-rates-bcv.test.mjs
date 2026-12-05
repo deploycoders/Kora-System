@@ -28,8 +28,40 @@ const syncRoute = await import('../src/app/api/internal/official-rates/sync/rout
 const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
 const USER_OWNER = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', email: 'owner@kora.test', user_metadata: {} };
+const USER_CASHIER = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', email: 'cashier@kora.test', user_metadata: {} };
 const USER_PLATFORM = { id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', email: 'platform@kora.test', user_metadata: {} };
 const PRODUCT_ID = '55555555-5555-4555-8555-555555555551';
+
+function makeEffectiveRateRows({ officialRate = 50, tenantRate = 52.5 } = {}) {
+  return {
+    v_latest_official_exchange_rates: [
+      {
+        id: '99999999-9999-4999-8999-999999999991',
+        currency_code: 'bcv_usd',
+        rate_value: officialRate,
+        effective_date: '2026-12-01',
+        revision: 1,
+        is_correction: false,
+        provider_id: 'bcv_today_v1',
+        source_label: 'BCV de prueba',
+        captured_at: '2026-12-01T12:00:00Z',
+        created_at: '2026-12-01T12:00:00Z',
+      },
+    ],
+    v_latest_exchange_rates: [],
+    exchange_rates: [
+      {
+        id: '99999999-9999-4999-8999-999999999992',
+        tenant_id: TENANT_A,
+        currency_code: 'bcv_usd',
+        rate_value: tenantRate,
+        source_note: 'Ajuste operativo de prueba',
+        created_at: '2026-12-02T12:00:00Z',
+      },
+    ],
+    v_official_rate_sync_status: [],
+  };
+}
 
 function form(entries) {
   const fd = new FormData();
@@ -68,6 +100,51 @@ function activeSub(tenantId) {
     expires_at: '2099-01-01T00:00:00Z',
     features_snapshot: { exchange_rates: true, sales: true },
   };
+}
+
+function makeSalesMock({ role = 'owner', rateRows = makeEffectiveRateRows(), user } = {}) {
+  const actor = user ?? (role === 'cajero' ? USER_CASHIER : USER_OWNER);
+  return createMockSupabase({
+    user: actor,
+    membershipByTenant: { [TENANT_A]: makeMembership(TENANT_A, actor.id, role) },
+    subscriptionByTenant: { [TENANT_A]: activeSub(TENANT_A) },
+    productsByTenant: {
+      [TENANT_A]: [
+        {
+          id: PRODUCT_ID,
+          tenant_id: TENANT_A,
+          name: 'Café 250g',
+          sku: 'CAF-250',
+          unit: 'und',
+          price_usd: 10,
+          cost_usd: 5,
+          stock_qty: 20,
+          min_stock_alert: 5,
+          quantity_decimals: 0,
+          is_active: true,
+        },
+      ],
+    },
+    tableRows: rateRows ?? {},
+    rpcResponses: {
+      tenant_has_feature: { data: true, error: null },
+      create_delivery_note: { data: 'note-1', error: null },
+    },
+  });
+}
+
+function buildSaleForm({ amount = '525', paymentMethod = 'pago_movil', currency = 'BS', ...extra } = {}) {
+  return form({
+    iva_rate: '0',
+    item_product_id: PRODUCT_ID,
+    item_qty: '1',
+    item_unit_price_usd: '',
+    payment_method: paymentMethod,
+    payment_currency: currency,
+    payment_amount: amount,
+    payment_exchange_rate: '999999',
+    ...extra,
+  });
 }
 
 test('4.2-01) Presets de /tasas y mapeo canónico: acepta bcv_usd/euro/usdt y aliases, rechaza PARALLEL/CUSTOM', async () => {
@@ -474,7 +551,7 @@ test('4.2-09) Endpoint protegido /api/internal/official-rates/sync rechaza anón
     const resAnon = await syncRoute.POST(new Request('http://localhost/api/internal/official-rates/sync', { method: 'POST' }));
     assert.equal(resAnon.status, 401);
 
-    // 2) Secreto incorrecto y usuario tenant normal (no platform_admin) -> 401
+    // 2) Secreto incorrecto y usuario tenant normal (no platform_admin) -> 403
     testState.supabaseClient = createMockSupabase({
       user: USER_OWNER,
       rpcResponses: { is_platform_admin: { data: false, error: null } },
@@ -485,7 +562,7 @@ test('4.2-09) Endpoint protegido /api/internal/official-rates/sync rechaza anón
         headers: { 'x-cron-secret': 'wrong-secret' },
       })
     );
-    assert.equal(resTenant.status, 401);
+    assert.equal(resTenant.status, 403);
 
     // 3) Platform admin autenticado puede invocar (fuera de ventana sin force retorna skipped_schedule sin tocar red)
     testState.supabaseClient = createMockSupabase({
@@ -525,6 +602,7 @@ test('4.2-10) Snapshot comercial en ventas: createDeliveryNoteAction pasa snapsh
         },
       ],
     },
+    tableRows: makeEffectiveRateRows(),
     rpcResponses: {
       tenant_has_feature: { data: true, error: null },
       create_delivery_note: { data: 'note-1', error: null },
@@ -551,6 +629,157 @@ test('4.2-10) Snapshot comercial en ventas: createDeliveryNoteAction pasa snapsh
   const saleRpc = mock.rpcCalls.find((c) => c.fn === 'create_delivery_note');
   assert.ok(saleRpc);
   assert.equal(saleRpc.args.p_payments[0].exchange_rate_used, 52.5);
+});
+
+test('4.2-10a) La tasa del pago BS se resuelve en servidor y prevalece el override operativo del tenant sobre BCV global', async () => {
+  testState.cookieStore = createMemoryCookieStore({ kora_tenant_id: TENANT_A });
+  const mock = makeSalesMock();
+  testState.supabaseClient = mock;
+
+  const result = await salesActions.createDeliveryNoteAction(
+    null,
+    buildSaleForm({ payment_exchange_rate: 'not-a-rate' })
+  );
+
+  assert.deepEqual(result, { success: true });
+  const call = mock.rpcCalls.find((entry) => entry.fn === 'create_delivery_note');
+  assert.ok(call);
+  assert.equal(call.args.p_rate_bcv_usd, 52.5);
+  assert.equal(call.args.p_payments[0].exchange_rate_used, 52.5);
+  assert.equal(call.args.p_payments[0].amount_original / call.args.p_payments[0].exchange_rate_used, 10);
+});
+
+test('4.2-10b) Pagos USD y mixtos BS/USD usan 1 para USD y la misma tasa operativa para conversión y snapshot', async () => {
+  testState.cookieStore = createMemoryCookieStore({ kora_tenant_id: TENANT_A });
+  const mock = makeSalesMock();
+  testState.supabaseClient = mock;
+  const fd = new FormData();
+  fd.append('iva_rate', '0');
+  fd.append('item_product_id', PRODUCT_ID);
+  fd.append('item_qty', '1');
+  fd.append('item_unit_price_usd', '');
+  fd.append('payment_method', 'cash_usd');
+  fd.append('payment_method', 'pago_movil');
+  fd.append('payment_currency', 'USD');
+  fd.append('payment_currency', 'BS');
+  fd.append('payment_amount', '5');
+  fd.append('payment_amount', '262.5');
+  fd.append('payment_exchange_rate', '0');
+  fd.append('payment_exchange_rate', '0.01');
+  fd.append('payment_reference', '');
+  fd.append('payment_reference', 'PM-10');
+
+  const result = await salesActions.createDeliveryNoteAction(null, fd);
+  assert.deepEqual(result, { success: true });
+  const call = mock.rpcCalls.find((entry) => entry.fn === 'create_delivery_note');
+  assert.ok(call);
+  assert.equal(call.args.p_rate_bcv_usd, 52.5);
+  assert.deepEqual(call.args.p_payments, [
+    { method: 'cash_usd', currency: 'USD', amount_original: 5, exchange_rate_used: 1 },
+    {
+      method: 'pago_movil',
+      currency: 'BS',
+      amount_original: 262.5,
+      exchange_rate_used: 52.5,
+      reference_code: 'PM-10',
+    },
+  ]);
+});
+
+test('4.2-10c) Sin tasa efectiva se rechaza conversión BS; cajero no puede enviar un ajuste excepcional', async () => {
+  testState.cookieStore = createMemoryCookieStore({ kora_tenant_id: TENANT_A });
+  const noRateMock = makeSalesMock({ rateRows: {} });
+  testState.supabaseClient = noRateMock;
+  const noRateResult = await salesActions.createDeliveryNoteAction(
+    null,
+    buildSaleForm()
+  );
+  assert.match(noRateResult.error ?? '', /no hay una tasa operativa válida/i);
+  assert.equal(noRateMock.rpcCalls.some((entry) => entry.fn === 'create_delivery_note'), false);
+
+  const cashierMock = makeSalesMock({ role: 'cajero' });
+  testState.supabaseClient = cashierMock;
+  const cashierResult = await salesActions.createDeliveryNoteAction(
+    null,
+    buildSaleForm({ rate_override_enabled: 'true', operation_rate_override: '60' })
+  );
+  assert.match(cashierResult.error ?? '', /solo owner o admin/i);
+  assert.equal(cashierMock.rpcCalls.some((entry) => entry.fn === 'create_delivery_note'), false);
+});
+
+test('4.2-10d) Owner puede aplicar un ajuste de tasa validado por servidor; cancelar vuelve a usar la tasa automática', async () => {
+  testState.cookieStore = createMemoryCookieStore({ kora_tenant_id: TENANT_A });
+  const overrideMock = makeSalesMock();
+  testState.supabaseClient = overrideMock;
+  const overrideResult = await salesActions.createDeliveryNoteAction(
+    null,
+    buildSaleForm({
+      amount: '600',
+      payment_exchange_rate: '0.01',
+      rate_override_enabled: 'true',
+      operation_rate_override: '60',
+    })
+  );
+  assert.deepEqual(overrideResult, { success: true });
+  const overrideCall = overrideMock.rpcCalls.find((entry) => entry.fn === 'create_delivery_note');
+  assert.equal(overrideCall.args.p_rate_bcv_usd, 60);
+  assert.equal(overrideCall.args.p_payments[0].exchange_rate_used, 60);
+
+  const cancelledMock = makeSalesMock();
+  testState.supabaseClient = cancelledMock;
+  const cancelledResult = await salesActions.createDeliveryNoteAction(
+    null,
+    buildSaleForm({
+      rate_override_enabled: 'false',
+      operation_rate_override: '60',
+    })
+  );
+  assert.deepEqual(cancelledResult, { success: true });
+  const cancelledCall = cancelledMock.rpcCalls.find((entry) => entry.fn === 'create_delivery_note');
+  assert.equal(cancelledCall.args.p_rate_bcv_usd, 52.5);
+  assert.equal(cancelledCall.args.p_payments[0].exchange_rate_used, 52.5);
+
+  const adminMock = makeSalesMock({ role: 'admin' });
+  testState.supabaseClient = adminMock;
+  const adminResult = await salesActions.createDeliveryNoteAction(
+    null,
+    buildSaleForm({
+      amount: '600',
+      rate_override_enabled: 'true',
+      operation_rate_override: '60',
+    })
+  );
+  assert.deepEqual(adminResult, { success: true });
+  const adminCall = adminMock.rpcCalls.find((entry) => entry.fn === 'create_delivery_note');
+  assert.equal(adminCall.args.p_payments[0].exchange_rate_used, 60);
+
+  const invalidOverrideMock = makeSalesMock();
+  testState.supabaseClient = invalidOverrideMock;
+  const invalidOverrideResult = await salesActions.createDeliveryNoteAction(
+    null,
+    buildSaleForm({
+      rate_override_enabled: 'true',
+      operation_rate_override: 'Infinity',
+    })
+  );
+  assert.match(invalidOverrideResult.error ?? '', /tasa excepcional debe ser un número positivo/i);
+  assert.equal(
+    invalidOverrideMock.rpcCalls.some((entry) => entry.fn === 'create_delivery_note'),
+    false
+  );
+});
+
+test('4.2-10e) La UI deja el ajuste cerrado y lo ofrece solo en formularios autorizados', () => {
+  const formSource = readFileSync(
+    resolve(process.cwd(), 'src/app/(dashboard)/ventas/_components/DeliveryNoteForm.tsx'),
+    'utf8'
+  );
+  assert.match(formSource, /rateOverrideEnabled, setRateOverrideEnabled\] = useState\(false\)/);
+  assert.match(formSource, /canOverrideRate && !rateOverrideEnabled/);
+  assert.match(formSource, /canOverrideRate && rateOverrideEnabled/);
+  assert.match(formSource, /Modificar tasa para esta operación/);
+  assert.match(formSource, /Base automática:/);
+  assert.doesNotMatch(formSource, /value=\{payment\.exchangeRate\}/);
 });
 
 test('4.2-11) Auditoría estática de seguridad sobre migración local 00017: RLS, privilegios mínimos, ocultación de last_error, guardas de fecha/ratio y lock transaccional', () => {

@@ -428,7 +428,10 @@ test('CAT05: Bitácora muestra la unidad real del producto y KardexPanel elimina
     resolve(process.cwd(), 'src/app/(dashboard)/inventario/_components/ProductFormModal.tsx'),
     'utf8'
   );
-  assert.match(productModalSrc, /SUGGESTED_PRODUCT_UNIT_GROUPS/);
+  assert.match(productModalSrc, /SUGGESTED_PRODUCT_UNITS/);
+  assert.match(productModalSrc, /CUSTOM_PRODUCT_UNIT_OPTION/);
+  assert.match(productModalSrc, /getProductUnitSelectorValue\(unit\)/);
+  assert.match(productModalSrc, /aria-label="Unidad personalizada"/);
   assert.match(productModalSrc, /canStockFitDecimals/);
   assert.match(productModalSrc, /DEFAULT_PRODUCT_UNIT/);
 });
